@@ -13,7 +13,7 @@
               └───────┬────────┘        └──────────────────────────┘
                       │ forwards the token
         ┌─────────────┼─────────────┐
-    ┌───▼───┐     ┌───▼────┐        │            public APIs (backend/<service>/api/)
+    ┌───▼───┐     ┌───▼────┐        │            public APIs (backend/<service>/contract/)
     │ledger │     │ ingest │       ...
     └───┬───┘     └───┬────┘
         │             │                          member protocol (gRPC)
@@ -54,7 +54,7 @@
 |---|---|---|
 | Scope | inside one service, between its own modules | between services, through the hub |
 | Implementation | **the service's own choice:** in-process, a table in its database, or nothing | the member protocol (§5) |
-| Contract | private. Can change freely | public, in `contracts/events/`, versioned |
+| Contract | private. Can change freely | public, in the publisher's `contract/proto/`, versioned |
 | Latency | none: consumed directly | one hop through the hub |
 
 **Rules:**
@@ -65,18 +65,18 @@
 
 ### 4.1 Integration event contracts
 
-Each event type is described in an **event catalog** in `contracts/events/`:
+Each event type is described in the **event catalog**. Each entry lives in its publisher's contract (`backend/<owner>/contract/proto/v<N>/events.proto`, §11), and a repo-level check reads them all as one catalog:
 
 | Field | Meaning |
 |---|---|
 | name with its major version | e.g. `book.computed.v1`. A breaking change, or a change of meaning, is a **new type**, published alongside the old one for as long as consumers need it |
 | version | semver of the schema. A minor version adds optional fields; a patch only clarifies |
-| **owner** | the **one** service that publishes it. The folder is neutral, but every event has a single owner |
+| **owner** | the **one** service that publishes it, and in whose contract it lives |
 | **key kind** | which entity's ID the event is keyed by (e.g. book, user, account), from a fixed list. An event keyed any other way is refused |
 | meaning | what the event states |
 | schema | the payload, as a Protobuf message |
 
-**Payloads are Protobuf,** like the bus protocol, so the bus has one schema language. Proto3 enums are open (unknown values are preserved), which suits the open-enum rule below. Additive evolution maps onto new field numbers, and removed fields are `reserved`. **Facts aren't event payloads:** they travel by claim-check and keep their own canonical encoding for hashing (`cost-basis-model.md` D3). Golden vectors stay JSON, for readability.
+**Payloads are Protobuf,** like the bus protocol, so the bus has one schema language. Proto3 enums are open (unknown values are preserved), which suits the open-enum rule below. Additive evolution maps onto new field numbers, and removed fields are `reserved`. **Facts aren't event payloads:** they travel by claim-check, in JSON Schema with their own canonical encoding for hashing (`cost-basis-model.md` §3.1, §3.2). Golden vectors stay JSON, for readability.
 
 **Evolution rules:**
 - Consumers ignore fields they don't know.
@@ -87,7 +87,7 @@ Each event type is described in an **event catalog** in `contracts/events/`:
 
 ## 5. The bus hub and member protocol
 
-The hub is a **generic bus**: every service is a **member** and connects over a language-neutral protocol, defined in **gRPC** (`contracts/bus/bus.proto`). The protocol is specified by its **semantics** (join, lease, ack, fail, publish, credits), and the transport carries them.
+The hub is a **generic bus**: every service is a **member** and connects over a language-neutral protocol, defined in **gRPC** (`backend/bus/contract/proto/v1/bus.proto`). The protocol is specified by its **semantics** (join, lease, ack, fail, publish, credits), and the transport carries them.
 
 ```proto
 service Bus {
@@ -161,9 +161,18 @@ A service needs an outbox (which is then simply its internal bus, §4) **only wh
 
 ## 7. The cost-basis flow
 
+Facts reach ledger, and books reach the engine, the same way: stored batches passed by reference.
+
 ```
-ledger:      stores the input bundle (checkpoint + facts after it) → publishes BookInputReady { book, input_ref, input_hash }
-cost-basis:  reads the bundle → computes → stores the output → publishes BookComputed { book, input_hash, output_ref } → acks
+ingest:      stores a batch of proposed facts (canonical JSON lines) → publishes FactsProposed { tenant, batch_ref, batch_hash, manifest }
+ledger:      reads the batch → validates, deduplicates by fact ID → stores the accepted facts → publishes FactsAccepted { tenant, batch, accepted, rejected }
+```
+
+Manual entries and user decisions (`LotSelect`, `MethodElection`, `PeriodClose`, …) reach ledger through its public API instead. Either way, ledger is where facts are accepted and stored. Writers follow the release rule: ingest never proposes a fact kind version before the release after it arrives (`cost-basis-model.md` §3.3).
+
+```
+ledger:      stores the input bundle (checkpoint + facts after it) → publishes BookInputReady { book, input_ref, input_hash, manifest }
+cost-basis:  checks the manifest → reads the bundle → computes → stores the output → publishes BookComputed { book, input_hash, status, output_ref? } → acks
 ledger:      accepts the result only if input_hash is still the book's latest → BookUpdated
 ```
 
@@ -171,6 +180,8 @@ ledger:      accepts the result only if input_hash is still the book's latest �
 - **Input and output pass by reference** (claim-check), so the engine stays stateless: it reads one input and writes one output.
 - **Repeats are safe:** the engine is a pure function, and ledger ignores a result it already has.
 - **Stale results are discarded:** if new facts arrived while the compute ran, the result's `input_hash` no longer matches, and the next coalesced job covers it.
+- **Version skew** (`cost-basis-model.md` §3.3): writers never emit a fact kind version before the release after it arrives, so the engine normally understands every bundle. The `manifest` lists the bundle's fact kind versions. If the engine still meets one it doesn't support (a rollback, a skipped release), it checks the manifest before reading the bundle and answers `status: unsupported_input` with **no output**. ledger then marks the book **`waiting_for_engine`**, and the user sees "calculation waiting for an update" rather than a wrong or partial result. When ledger first sees a `BookComputed` from a newer engine version, it publishes the waiting books again.
+- **Deferred:** an `engine.capabilities.v1` event, letting ledger check a manifest before publishing. The static rule makes it unnecessary for now.
 
 ## 8. No coupling between services
 
@@ -178,7 +189,7 @@ Services that work together always share something. The rule is that **the only 
 
 | Coupling | Rule |
 |---|---|
-| **Code** | no imports across services. Only `contracts/` and the `sdk/` |
+| **Code** | no imports across services' implementations. Only other services' `contract/` folders, and the `sdk/` |
 | **Data** | each service owns its storage. Data reaches another service only through events, or by claim-check reference |
 | **Time** | asynchronous only: a producer never needs a consumer to be running |
 | **Location** | services find each other only through event types on the bus. No addresses |
@@ -328,26 +339,62 @@ Every fact and event records its **actor**: a user, the system, an automatic rul
 
 ## 11. Repository layout
 
+### 11.1 Contracts and implementations
+
+A **contract** is what a service promises to everyone else: a language-neutral definition of an interface or a behaviour. Protobuf, JSON Schema, encoding rules, golden vectors, OpenAPI. **Never code.** An **implementation** is a service's code.
+
+| Kind | Lives in | May depend on |
+|---|---|---|
+| **contract** | `backend/<maintainer>/contract/` | other contracts |
+| **shared infrastructure:** code generated from contracts, the `Bus` interface and adapters. No domain logic | `sdk/<language>/` | contracts |
+| **implementation** | `backend/<service>/` (everything outside `contract/`) | its own contract, other services' contracts, `sdk/` |
+| **client:** the web app, the landing page | `web-app/`, … | contracts (the public APIs) |
+
+**Every contract has one maintainer,** who decides on it and keeps it compatible. **Stakeholders** depend on it and review changes that affect them. A contract lives in its maintainer's folder:
+
+| Contract | Maintainer | Why | Stakeholders (review) |
+|---|---|---|---|
+| bus protocol (`bus.proto`) | **bus** | the hub implements it; it's the hub's interface | every SDK |
+| each integration event type | **its publisher** | the publisher decides what it announces; consumers adapt | its subscribers |
+| fact schemas | **cost-basis** | facts are the engine's input: it decides what each field means for the money, and must support a change before any writer emits it (`cost-basis-model.md` §3.3) | ingest, ledger (the writers) |
+| canonical encoding (`c1`) and its conformance vectors | **ledger** | it's about bytes and hashing, and ledger hashes, chains and stores facts. It works on any JSON and knows nothing about fact kinds | ingest, cost-basis |
+| golden vectors | **cost-basis** | they specify the engine's behaviour; only engines run them | — |
+| public HTTP APIs | **the service exposing it** | its interface to clients | the web app |
+| the release number | **the release process** | shared by every component | everyone |
+
+The release number is the one item with no single maintainer, so it's a file at the root (`release.toml`).
+
+### 11.2 Protobuf paths
+
+`backend/` is the include root, so a file's import path starts with its service: `cost-basis/contract/proto/v1/events.proto`. That already makes it unique, so the folders don't repeat the package. **The package is declared inside the file,** by convention `zeretra.<service>.v<N>` for `backend/<service>/contract/proto/v<N>/`. A breaking change is a new `v<N>` folder next to the old one. `buf`'s `PACKAGE_DIRECTORY_MATCH` rule is turned off, replaced by a check for this convention (§12).
+
+### 11.3 Layout
+
 ```
 zeretra/
-├── contracts/            # language-neutral; shared between services; no single service owns it
-│   ├── facts/            # fact schemas, versioning
-│   ├── encoding/         # canonical encoding for hashing
-│   ├── events/           # the event catalog: envelope and every integration event (Protobuf)
-│   ├── bus/              # bus.proto (the member protocol) + conformance scenarios
-│   └── vectors/          # golden vectors for book computation (JSON)
+├── release.toml          # the shared release number
 ├── sdk/                  # per language: the Bus interface, its adapters, generated types. No domain logic
 │   ├── go/               # in-process adapter + gRPC adapter
 │   └── rust/             # gRPC adapter
 ├── backend/
 │   ├── bus/              # the hub: gRPC server, in-process entry point, backbone drivers
+│   │   └── contract/proto/v1/bus.proto
 │   ├── ledger/
-│   │   └── api/          # public API, consumed by clients through the gateway
+│   │   └── contract/
+│   │       ├── encoding/         # c1 rules + conformance vectors
+│   │       ├── proto/v1/         # BookInputReady, BookUpdated, FactsAccepted
+│   │       └── openapi/          # public API
 │   ├── ingest/
-│   │   └── api/
-│   ├── cost-basis/       # no api/: internal, events only
+│   │   └── contract/
+│   │       ├── proto/v1/         # FactsProposed
+│   │       └── openapi/
+│   ├── cost-basis/       # no public API: events only
+│   │   └── contract/
+│   │       ├── facts/            # fact schemas, arrival releases
+│   │       ├── vectors/          # golden vectors
+│   │       └── proto/v1/         # BookComputed
 │   └── oracle/
-├── web-app/              # generates its client from backend/*/api/
+├── web-app/              # generates its client from backend/*/contract/openapi/
 ├── landing-page/
 ├── deploy/               # deployment config, including the gateway
 ├── tools/
@@ -355,18 +402,20 @@ zeretra/
 ```
 
 **Rules:**
-- **Services depend only on `contracts/` and `sdk/`.** Never on each other.
-- **Clients depend only on `backend/*/api/`.**
-- **`contracts/` and `sdk/` hold definitions and infrastructure only,** never domain logic.
-- **Neutral contracts still have reviewers:** a `CODEOWNERS` entry per subfolder, and CI checks that changes are compatible (additive only, previous version still supported).
-- **Every implementation passes the shared suites:** each SDK the bus conformance suite, every engine the golden vectors.
+- **Outside a service, only its `contract/` may be used.** Never its implementation.
+- **`contract/` holds no code,** and `sdk/` holds no domain logic.
+- **Each `contract/` is self-contained:** it refers only to other contracts and Protobuf's well-known types. If a service ever moves to its own repository, its contract goes with it and is published from there (as a registry module or generated packages); consumers' import paths don't change. No submodules, no symlinks.
+- **Reviews:** a `CODEOWNERS` entry gives each `contract/` to its maintainer, and stakeholders review the changes that affect them. CI checks that changes are compatible (additive only, previous version still supported).
+- **Every implementation passes its contract's suites:** each SDK the bus conformance suite, every engine the golden vectors, every encoder the `c1` conformance vectors.
+- **Each component is a virtual repo:** everything it needs to build lives in its folder (toolchain pin, lockfile, `.gitignore`, README, CI filtered to its path), and it depends only on other contracts and `sdk/`. It could be lifted out as its own repository unchanged. The root `.gitignore` keeps only the repo-wide secret patterns, as a safety net; editor and OS files belong in each developer's global gitignore.
 - **Folders aren't deployments.** Several services can run in one process at first, as long as they keep separate folders, storage and contracts.
 - **Folders are created when work on them starts,** not in advance.
 
 ## 12. Enforcement (planned)
 
 Rules nobody checks erode. Following flagwise:
-- **An import-boundary lint:** no service imports another; `contracts/` and `sdk/` never import services.
+- **An import-boundary lint:** outside a service, nothing uses anything but its `contract/`; `sdk/` never uses an implementation.
+- **A catalog check** over every `backend/*/contract/`: event names are unique, a name never changes owner across majors, every enum is open, arrival releases are no later than `release.toml`, and each Protobuf file declares the package its path implies (§11.2).
 - **A text lint** for rules that only show in the source, e.g. a service's SQL naming another service's storage.
 - **Each service boots alone** on its own storage, in a test.
 - **A topology test suite** proving that every service can be detached and run as its own process.
@@ -383,9 +432,9 @@ Rules nobody checks erode. Following flagwise:
 | 5 | A generic bus hub with a language-neutral member protocol, every service a member | one place knows the backbone; a new language needs only a protocol client; the hub enforces schema, ownership and keys centrally | an SDK per language talking to the broker (cost grows as languages × brokers); flagwise's hybrid (core services sharing the hub's database) |
 | 6 | Internal and external events | internal events change freely; only integration events are contracts | one event space for everything (every internal event becomes an unversioned contract) |
 | 7 | Reliable publishing through deterministic IDs, the state table as the log, or ack-after-publish | avoids a separate outbox in almost every service | a mandatory outbox and relay in every member ("a bus on top of a bus") |
-| 8 | Event catalog: one owner per type, major version in the name, key kind, open enums | neutral location without vague ownership; breaking changes become new types; enum additions can't break consumers one release behind | contracts in the publisher's folder (consumers would know the publisher); "additive only" without an enum rule |
+| 8 | Event catalog: one owner per type, major version in the name, key kind, open enums | ~~neutral location~~ (superseded by 25: each entry now lives in its publisher's contract) without vague ownership; breaking changes become new types; enum additions can't break consumers one release behind | contracts in the publisher's folder (consumers would know the publisher); "additive only" without an enum rule |
 | 9 | Per-key order guaranteed by the hub, but money correctness never relies on it | keeps any future backbone possible | requiring per-key order for correctness (few brokers offer it natively) |
-| 10 | Per-service folders under `backend/`; neutral `contracts/` and `sdk/` at the root | clear ownership; services move freely; one SDK per language ecosystem | a central API/edge service; contracts owned by one service; `platform/` or `libs/` umbrellas |
+| 10 | Per-service folders under `backend/`; ~~neutral `contracts/`~~ (superseded by 25) and `sdk/` at the root | clear ownership; services move freely; one SDK per language ecosystem | a central API/edge service; contracts owned by one service; `platform/` or `libs/` umbrellas |
 | 11 | `ledger` is the system of record and owns books and jobs | cost-basis is stateless; someone must own storage and orchestration | a generic "api" service bundling unrelated jobs |
 | 12 | gRPC for the member protocol: unary join and publish, a bidirectional delivery stream per group, explicit credits | acks travel on the open stream (no extra round trips); built-in flow control; excellent libraries in Go and Rust; generated types | SSE + HTTP, as in flagwise (simpler and debuggable with curl, but one request per ack); everything on one stream (rebuilds request/response inside it) |
 | 13 | Protobuf for event payloads | one schema language on the bus; proto3 open enums fit the open-enum rule | JSON payloads inside Protobuf bytes (two schema languages) |
@@ -399,12 +448,17 @@ Rules nobody checks erode. Following flagwise:
 | 21 | Grants owned by one service, published as events, kept locally by each service | revokes take effect within the bus delay, with no synchronous call | grants in tokens (revoke only at expiry); asking an access service per request |
 | 22 | Support access: metadata always, data only with a low-friction user grant, two-person emergency access | a compromised or curious staff account can't browse anyone's finances, at the cost of one click in rare cases | standing access to financial data |
 | 23 | TLS with library defaults (hybrid post-quantum key exchange); token algorithms from configuration | covers "harvest now, decrypt later" at no cost; a post-quantum migration is configuration, not code | pinning protocol versions or algorithms in code |
+| 24 | A manifest of fact kind versions in `BookInputReady`; `unsupported_input` with no output; a `waiting_for_engine` book state | a backstop for version skew the static writer rule can't cover; the user sees a wait, never a wrong number | partial results; a runtime capabilities event (deferred) |
+| 25 | Each contract lives in its maintainer's `contract/` folder; outside a service only its `contract/` may be used; the release number is a root file | every contract has one maintainer, who decides and keeps it compatible; a service split out to its own repository takes its contract with it. This replaces the neutral `contracts/` folder (rows 8, 10): consumers now name the publisher in an import path, but the catalog already named the owner, and the bus still routes by event type | a neutral root `contracts/` (no maintainer visible, a second place to look); specs in the owner's folder linked into a root by symlinks (two import paths for one file break Protobuf's registry, and tools follow links inconsistently); git submodules (no atomic changes) |
+| 26 | Facts maintained by cost-basis; the `c1` encoding by ledger | the engine decides what a fact means and must support a change first; ledger hashes and stores facts, and the encoding is independent of fact kinds | facts owned by their writer (several writers per kind, and writers can't change a fact before the engine supports it); facts in a neutral folder |
+| 27 | `backend/` as the Protobuf include root; package declared in the file, not mirrored in folders | the service folder already makes import paths unique, so `zeretra/<service>/` folders would only repeat it | the conventional `zeretra/<service>/v1/` nesting (`buf`'s directory rule) |
+| 28 | Facts reach ledger as a stored batch, `FactsProposed` → `FactsAccepted` | the same claim-check pattern as books; facts never travel in events | facts in event payloads |
 
 ## 14. Open and deferred
 
 1. **Deferred:** the hub's internals and backbone (Postgres first, likely).
 2. **Open:** who owns pushing updates to clients (`ledger` or a notifier).
 3. **Open:** whether an `identity` service is needed. With an external identity provider it has little to do now, but it's the likely owner of access grants once sharing exists (§10.1).
-4. **Open:** generating one public API spec per release from the services' `api/` folders.
+4. **Open:** generating one public API spec per release from the services' `contract/openapi/` folders.
 5. **Deferred to the first DEX integration:** how self-custody (DEX) wallets are tracked: which chains, xpubs vs. address lists, how on-chain activity becomes facts, and whether it stays an adapter inside `ingest`. It's ingestion work: the engine and the fact model already cover the concepts it needs.
 6. **Open (from the flagwise comparison):** each service's internal layout; shared primitives such as an injected clock; timers; health and readiness checks; test suites for the services.

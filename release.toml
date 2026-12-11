@@ -1,0 +1,4 @@
+# The release every component ships in: the one release number shared by Go, Rust and the specs
+# (docs/cost-basis-model.md §3.3). A fact kind version records the release it arrives in; readers
+# support it from that release and writers emit it only from the next one.
+release = "0.0.0"

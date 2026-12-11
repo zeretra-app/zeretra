@@ -1,6 +1,7 @@
-// The bus member protocol (docs/architecture.md §5). Draft: the shape is settled, the details are
-// not, and nothing implements it yet. Every service is a member: it joins with a one-time token,
-// publishes the event types it owns, and reads its consumer groups over one delivery stream each.
+// The bus member protocol (docs/architecture.md §5), maintained by bus. Draft: the shape is
+// settled, the details are not, and nothing implements it yet. Every service is a member: it joins
+// with a one-time token, publishes the event types it owns, and reads its consumer groups over one
+// delivery stream each.
 
 syntax = "proto3";
 

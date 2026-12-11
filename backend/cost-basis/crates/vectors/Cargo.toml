@@ -1,6 +1,6 @@
 [package]
 name = "zeretra-cost-basis-vectors"
-description = "Runs the golden vectors in contracts/vectors against the engine."
+description = "Runs the golden vectors in contract/vectors against the engine."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

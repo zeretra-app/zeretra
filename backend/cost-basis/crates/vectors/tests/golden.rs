@@ -6,7 +6,7 @@ use zeretra_cost_basis_vectors::{VECTORS_DIR, case_files, load};
 
 #[test]
 fn every_vector_is_well_formed() {
-    let files = case_files(Path::new(VECTORS_DIR)).expect("contracts/vectors is readable");
+    let files = case_files(Path::new(VECTORS_DIR)).expect("contract/vectors is readable");
     assert!(!files.is_empty(), "no vectors found in {VECTORS_DIR}");
     let mut problems = Vec::new();
     for file in &files {

@@ -7,9 +7,10 @@ A portfolio and trading tracker.
 ## Layout
 
 ```
-contracts/            language-neutral contracts: bus protocol, events, facts, golden vectors
+release.toml          the release number every component shares
 sdk/rust/             shared infrastructure for Rust services (generated contract types)
-backend/cost-basis/   the cost-basis engine (Rust workspace)
+backend/<service>/    a service: its implementation, and its contract/ (what it promises others)
+backend/cost-basis/   the cost-basis engine (Rust workspace); its contract holds the facts and golden vectors
 docs/                 the spec and the architecture
 ```
 

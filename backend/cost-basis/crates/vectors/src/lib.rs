@@ -1,12 +1,12 @@
-//! Loads the golden vectors from `contracts/vectors` (spec R4). The format is provisional
-//! (`contracts/vectors/README.md`): facts and expected outputs stay JSON values until the fact
+//! Loads the golden vectors from `backend/cost-basis/contract/vectors` (spec R4). The format is
+//! provisional (`contract/vectors/README.md`): facts and expected outputs stay JSON values until the fact
 //! schema is settled.
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 /// Where the vectors live, relative to this crate.
-pub const VECTORS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../contracts/vectors");
+pub const VECTORS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contract/vectors");
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

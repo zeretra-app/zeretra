@@ -26,7 +26,7 @@ These decisions shape persisted data and external references, so they're cheap n
 | # | Decision |
 |---|---|
 | D1 | **Fact IDs** are stable, namespaced, opaque strings: the source's natural ID (e.g. `exchange:account:fill_id`), an ID assigned once for manual entries, or a hash of canonical content. Code never parses meaning out of an ID. |
-| D2 | **Every fact carries `schema_version`.** Old versions are upcast (converted to the current shape) when read. Stored facts are never rewritten. |
+| D2 | **Every fact carries `schema_version`, per fact kind** (`exchange/1`, `transfer_in/2`), so changing one kind doesn't bump the others. Old versions are upcast (converted to the current shape) when read. Stored facts are never rewritten. |
 | D3 | **A canonical encoding for hashing** is defined in the spec and used only for hashing. Protobuf encoding is **not** canonical across languages, so it isn't used for hashes. **Decided:** a strict profile of RFC 8785 (JCS), canonical-encoding version `c1`, hashed with SHA-256 (§3.1). |
 | D4 | **Facts store quantities as exact decimal strings**, as the source reported them. Base-unit integers are the engine's *internal* representation only, so the asset's scale is validation, not storage. |
 | D5 | **Asset identity:** opaque asset IDs. Merging or splitting identities later (e.g. one token on several chains) is done with facts (`AssetAlias`), never by rewriting facts. |
@@ -49,7 +49,7 @@ These decisions shape persisted data and external references, so they're cheap n
 - **R1. Nothing persisted refers to derived data.** Selections reference *origins*, which are fact IDs, never remainder IDs. Links reference facts.
 - **R2. Derived data is never the source of truth.** The graph, remainder IDs, checkpoints and caches can all be dropped and recomputed.
 - **R3. A period close stores its frozen output**, not just a checkpoint. Old engine versions are kept as artifacts, but they're needed only to *re-derive* a close for audit, not to display it.
-- **R4. Golden test vectors from the first commit.** Fact sets with expected outputs live in `contracts/`. Every engine implementation must pass them, which keeps the engine's language and internals changeable.
+- **R4. Golden test vectors from the first commit.** Fact sets with expected outputs live in `backend/cost-basis/contract/vectors/`. Every engine implementation must pass them, which keeps the engine's language and internals changeable.
 - **R5. Contracts evolve additively.** The engine API, the plan format and the diagnostics schema only gain optional fields, under explicit versions. Diagnostic kinds are an open set: consumers must tolerate unknown kinds.
 
 ### 2.3 Deleting an account
@@ -147,7 +147,25 @@ The canonical encoding turns a fact into the exact bytes that are hashed. The sa
 
 Stored hashes name their algorithm and encoding: `sha256:c1:<hex>` (D18).
 
-**Conformance vectors** in `contracts/encoding/` give input → canonical bytes → hash. Every implementation, in every language, passes them, like the golden vectors.
+**Conformance vectors** in `backend/ledger/contract/encoding/` (ledger maintains the encoding) give input → canonical bytes → hash. Every implementation, in every language, passes them, like the golden vectors.
+
+### 3.2 Schema format and storage
+
+- **Fact schemas are JSON Schema (2020-12)** in `backend/cost-basis/contract/facts/`, maintained by cost-basis ([`architecture.md`](architecture.md) §11.1): the common fields, plus one schema per fact kind and version. The schema describes exactly the shape that's hashed and stored, so there's one representation and nothing to translate. Facts never travel in events (D14), so they don't need the bus's Protobuf.
+- **Facts are stored as their exact canonical bytes** (`c1`), e.g. a `text` column, never `jsonb` (which reorders keys). A fact's hash is the hash of its stored bytes, and **nothing is ever re-encoded**, so a reader that doesn't know a newer field can't change a hash.
+- **Bundles** to the engine carry the canonical facts as JSON lines, compressed.
+- **Types in each language** are generated from the schemas where the generator is good, and hand-written otherwise. Either way they're held to the schemas by **shared fixtures**: valid facts every implementation accepts and re-emits byte for byte, and invalid ones it rejects.
+
+### 3.3 Compatibility between releases
+
+The engine is deployed separately from the services that write facts, so different releases run side by side. The rule is that **a reader never meets a fact it can't read**, by construction:
+
+1. **One release number** lives in the root `release.toml`, read by every component, so a release means the same thing to Go and Rust.
+2. **The fact catalog records the release each kind version arrives in** (`exchange/2` arrives in `0.4.0`), the way flagwise's open enums record each value's arrival.
+3. **Readers first, writers one release later.** The engine reads `exchange/2` from `0.4.0`. Writers (`ingest`, manual entry through `ledger`) **refuse to write it until `0.5.0`**: the refusal is in their code, and a contract test checks that no writer emits a kind version arriving in its own release or later. An engine one release behind therefore never meets it.
+4. **The engine is strict anyway,** as a backstop for what the static rule can't cover (an engine rolled back more than one release, a deployment that skipped a release). It checks the bundle's manifest **before reading it**, and every fact while parsing. An unknown kind, a newer version, or an unknown field in a known version makes the whole result `unsupported_input`, with **no output at all**. A partial result built from facts the engine doesn't fully understand is never produced.
+5. **Lenient readers** (the web app, displays) may ignore what they don't know. The engine never does: an unknown field can change the money.
+
 
 
 ## 4. Ordering
@@ -377,10 +395,12 @@ ComputeRequest {
   as_of:       Timestamp?
   known_as_of: Timestamp?           // filter on recorded_at
   engine:      Version?             // pin, to reproduce a past result
+  manifest:    [KindVersion]        // every fact kind version in the input (§3.3)
   output:      summary | full
 }
 
 ComputeResult {
+  status:       computed | unsupported_input   // unsupported_input carries no output (§3.3)
   provenance:   { engine, regime, reporting currency, method(s), input hash }
   realizations: [ { event, scope, qty, proceeds, basis, gain, edges, flags: incomplete | provisional | override_valued } ]
   income:       [ ... ]
@@ -451,10 +471,13 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
 | 27 | Node IDs stored as `{origin, event}`, displayed as `origin@event` | fact IDs are opaque and may contain `@` | storing and parsing the `origin@event` string |
 | 28 | Canonical encoding: a strict RFC 8785 (JCS) profile with no numbers or nulls, ASCII keys and fixed timestamps; SHA-256 with domain separation | readable (a mismatch can be inspected by eye), libraries in every language, and the profile removes JCS's hard part (number formatting); SHA-256 is everywhere and safe against quantum attacks | deterministic CBOR (binary, weaker library support, nothing else uses CBOR); a custom form (we'd own the whole spec); BLAKE3 (faster, but hashing isn't the bottleneck) |
 | 29 | A fact's hash covers what happened, not `recorded_at`, the actor or storage metadata | re-recording or re-entering the same fact keeps its hash, and metadata corrections don't break chains | hashing everything as a tamper seal over metadata |
+| 30 | Fact schemas in JSON Schema; facts stored as their canonical bytes | one representation for schema, storage and hashing; nothing is re-encoded, so hashes can't drift | Protobuf (proto3 presence can't tell absent from default, a second representation to map to `c1`, and re-encoding by an older reader drops unknown fields and breaks the hash); JSON Type Definition (its code generator is barely maintained) |
+| 31 | Per-kind schema versions | changing one fact kind doesn't bump the rest | one global schema version |
+| 32 | Kind versions record their arrival release; readers first, writers one release later, enforced in writers' code; a strict engine as backstop | the engine deploys separately, so skew is real; this rules it out by construction instead of by deployment discipline (adapted from flagwise's open enums) | relying on deployment order alone; a runtime capabilities event (kept in reserve); computing partial results around unknown facts |
 
 ## 20. Open questions
 
-1. ~~The canonical encoding for hashing (D3).~~ Resolved: a strict RFC 8785 profile, `c1`, with SHA-256 (§3.1). **Still open:** whether facts are also *stored* as their canonical bytes (e.g. a `text` column, not `jsonb`), so verifying a hash needs no re-encoding.
+1. ~~The canonical encoding for hashing (D3).~~ Resolved: a strict RFC 8785 profile, `c1`, with SHA-256 (§3.1). Facts are stored as their canonical bytes (§3.2).
 2. ~~gRPC or HTTP/JSON for the engine API.~~ Resolved: the engine is reached only through the bus ([`architecture.md`](architecture.md) §3, §7).
 3. Periodic average cost: needed, and when?
 4. Which regime to build first (a product decision).

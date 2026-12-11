@@ -1,5 +1,5 @@
-# Rust build output
-target/
-
-# Local environment
+# Repo-wide safety net for secrets. Each component also ignores them itself (it's a virtual repo:
+# see docs/architecture.md §11.3); build output is ignored by each component, not here.
 .env
+.env.*
+!.env.example

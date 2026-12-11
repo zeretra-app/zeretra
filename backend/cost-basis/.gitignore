@@ -1,0 +1,7 @@
+# Cargo's build output
+/target/
+
+# Local environment (also caught by the root .gitignore while this lives in the monorepo)
+.env
+.env.*
+!.env.example
