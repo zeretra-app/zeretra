@@ -27,7 +27,7 @@ These decisions shape persisted data and external references, so they're cheap n
 |---|---|
 | D1 | **Fact IDs** are stable, namespaced, opaque strings: the source's natural ID (e.g. `exchange:account:fill_id`), an ID assigned once for manual entries, or a hash of canonical content. Code never parses meaning out of an ID. |
 | D2 | **Every fact carries `schema_version`.** Old versions are upcast (converted to the current shape) when read. Stored facts are never rewritten. |
-| D3 | **A canonical encoding for hashing** is defined in the spec and used only for hashing. Protobuf encoding is **not** canonical across languages, so it isn't used for hashes. **Open:** RFC 8785 canonical JSON, or a custom canonical form. |
+| D3 | **A canonical encoding for hashing** is defined in the spec and used only for hashing. Protobuf encoding is **not** canonical across languages, so it isn't used for hashes. **Decided:** a strict profile of RFC 8785 (JCS), canonical-encoding version `c1`, hashed with SHA-256 (§3.1). |
 | D4 | **Facts store quantities as exact decimal strings**, as the source reported them. Base-unit integers are the engine's *internal* representation only, so the asset's scale is validation, not storage. |
 | D5 | **Asset identity:** opaque asset IDs. Merging or splitting identities later (e.g. one token on several chains) is done with facts (`AssetAlias`), never by rewriting facts. |
 | D6 | **Account identity:** opaque account IDs. Kind and group membership are facts. |
@@ -121,6 +121,34 @@ Common fields: `id`, `schema_version`, `occurred_at`, `recorded_at`, `source`, `
 | `AssetAlias { asset, alias_of }` | Merges asset identities. |
 | `AccountInfo { account, kind: spot \| margin \| futures, group? }` | The account kind decides what's allowed. |
 | `Retract { fact, reason }` / `Dismiss { fact, reason }` | Withdraws a fact / excludes a late fact after review. |
+
+### 3.1 Canonical encoding and hashing
+
+The canonical encoding turns a fact into the exact bytes that are hashed. The same fact gives the same bytes in every language, on every machine, forever (D3). This is **version `c1`**; any change is a new version, never a fix in place (D18).
+
+**The `c1` profile** of RFC 8785 (JCS, JSON Canonicalization Scheme):
+1. **RFC 8785 serialization:** keys sorted, no insignificant whitespace, its fixed string escaping.
+2. **No JSON numbers, no `null`, no floating point.** Decimals and integers (`schema_version` included) are strings. An absent field is **omitted**; defaults are never filled in. The encoder **rejects** anything else rather than canonicalizing it, so a plain JCS library isn't enough on its own.
+3. **Keys are ASCII `snake_case`,** so JCS's UTF-16 key order equals byte order.
+4. **Timestamps** are RFC 3339, UTC, with `Z` and exactly six fractional digits (microseconds): `2026-01-02T00:00:00.000000Z`.
+5. **Strings** are valid UTF-8, hashed as stored. Normalizing text is ingestion's job (§1).
+
+**What a fact's hash covers: what happened.** The ID, kind, `schema_version`, scope, quantities and amounts, `occurred_at`, the ordering inputs, links, and the source reference (`source`, `source_sequence`). **Not** `recorded_at`, the actor, `raw_ref` or storage metadata: re-recording the same fact, or someone else entering it, doesn't change its hash. Those stay in provenance (D11) and the audit trail.
+
+**A fact is hashed once, as stored,** and the hash is stored with it (D15). Upcasting to a newer schema when reading never changes the hash.
+
+**Hashes** use SHA-256 with domain separation, so a hash of one kind can never equal a hash of another:
+
+| Hash | Computed as |
+|---|---|
+| fact hash | `SHA-256("zeretra:fact:c1" ‖ canonical(fact))` |
+| content-derived fact ID (D1) | `SHA-256("zeretra:fact-id:c1" ‖ canonical(fact without its id))`, versioned in the ID itself |
+| chain step (§14) | `SHA-256("zeretra:chain" ‖ h_prev ‖ fact_hash)`, over fixed-length binary inputs, so no JSON |
+
+Stored hashes name their algorithm and encoding: `sha256:c1:<hex>` (D18).
+
+**Conformance vectors** in `contracts/encoding/` give input → canonical bytes → hash. Every implementation, in every language, passes them, like the golden vectors.
+
 
 ## 4. Ordering
 
@@ -421,10 +449,12 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
 | 25 | Partition by tenant, with the user ID separate | sharing, households, accountants and support grants later become additive (grants), with no data migration | partitioning by the logged-in user's ID |
 | 26 | Crypto agility: algorithm-tagged hashes, versioned ID derivation, 256-bit symmetric keys (D18) | changing a hash or the canonical encoding later must not break closes, chains or deduplication; quantum attacks only halve symmetric strength, and nothing stored depends on public-key cryptography | bare hash values (a change means rehashing everything, and frozen closes can't be re-verified); AES-128 |
 | 27 | Node IDs stored as `{origin, event}`, displayed as `origin@event` | fact IDs are opaque and may contain `@` | storing and parsing the `origin@event` string |
+| 28 | Canonical encoding: a strict RFC 8785 (JCS) profile with no numbers or nulls, ASCII keys and fixed timestamps; SHA-256 with domain separation | readable (a mismatch can be inspected by eye), libraries in every language, and the profile removes JCS's hard part (number formatting); SHA-256 is everywhere and safe against quantum attacks | deterministic CBOR (binary, weaker library support, nothing else uses CBOR); a custom form (we'd own the whole spec); BLAKE3 (faster, but hashing isn't the bottleneck) |
+| 29 | A fact's hash covers what happened, not `recorded_at`, the actor or storage metadata | re-recording or re-entering the same fact keeps its hash, and metadata corrections don't break chains | hashing everything as a tamper seal over metadata |
 
 ## 20. Open questions
 
-1. The canonical encoding for hashing (D3).
+1. ~~The canonical encoding for hashing (D3).~~ Resolved: a strict RFC 8785 profile, `c1`, with SHA-256 (§3.1). **Still open:** whether facts are also *stored* as their canonical bytes (e.g. a `text` column, not `jsonb`), so verifying a hash needs no re-encoding.
 2. ~~gRPC or HTTP/JSON for the engine API.~~ Resolved: the engine is reached only through the bus ([`architecture.md`](architecture.md) §3, §7).
 3. Periodic average cost: needed, and when?
 4. Which regime to build first (a product decision).
