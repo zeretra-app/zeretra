@@ -1,0 +1,446 @@
+# Cost Basis Engine: Model Spec
+
+> Status: **draft for review** (2026-12-11). Captures the cost-basis engine model as settled in discussion. Written fresh: it doesn't build on v1 or on `redesign.md`. Items marked **Open** aren't decided.
+
+## 1. What the engine is
+
+A pure, deterministic calculator. It takes **facts** and returns a **graph of lots and realizations**, plus **diagnostics**.
+
+**The core guarantee:** the same facts, book configuration and engine version always produce the same output, IDs included.
+
+| The engine knows | The engine doesn't know |
+|---|---|
+| facts, assets (an ID plus a scale), scopes, account kinds and groups | markets, exchanges, data sources, users |
+| methods, books, planners (regime rules), periods | asset classes, except as attributes a regime may read |
+| diagnostics, checkpoints | prices, except as facts it's given |
+| | data quality: completeness is the data layer's job |
+
+The engine **never fills gaps**: no guessed basis, no implied funding, no live price lookups. It reports what it can't resolve.
+
+## 2. One-way doors
+
+These decisions shape persisted data and external references, so they're cheap now and expensive to change later. Everything else is kept derived and disposable (see §2.2).
+
+### 2.1 Decisions
+
+| # | Decision |
+|---|---|
+| D1 | **Fact IDs** are stable, namespaced, opaque strings: the source's natural ID (e.g. `exchange:account:fill_id`), an ID assigned once for manual entries, or a hash of canonical content. Code never parses meaning out of an ID. |
+| D2 | **Every fact carries `schema_version`.** Old versions are upcast (converted to the current shape) when read. Stored facts are never rewritten. |
+| D3 | **A canonical encoding for hashing** is defined in the spec and used only for hashing. Protobuf encoding is **not** canonical across languages, so it isn't used for hashes. **Open:** RFC 8785 canonical JSON, or a custom canonical form. |
+| D4 | **Facts store quantities as exact decimal strings**, as the source reported them. Base-unit integers are the engine's *internal* representation only, so the asset's scale is validation, not storage. |
+| D5 | **Asset identity:** opaque asset IDs. Merging or splitting identities later (e.g. one token on several chains) is done with facts (`AssetAlias`), never by rewriting facts. |
+| D6 | **Account identity:** opaque account IDs. Kind and group membership are facts. |
+| D7 | **Two timestamps on every fact:** `occurred_at` (when it happened) and `recorded_at` (when the system learned about it). `recorded_at` can't be reconstructed later, so it must be captured from the first fact. |
+| D8 | **Time:** UTC with sub-second precision, plus the source's original UTC offset when known. Periods declare their time zone. |
+| D9 | **Raw source data is kept immutable** (original file rows, API payloads), and each fact links to its raw record, so improved adapters can re-derive facts. *(This is a data-layer obligation, recorded here because the engine's facts depend on it.)* |
+| D10 | **Every ordering input is present in facts** from day one (`source_sequence`, link references), even if unused at first. |
+| D11 | **Provenance on every fact:** `source` (user, import, api, auto, synthetic, oracle) and `rule@version` for generated facts. |
+| D12 | **Everything persisted is partitioned by user,** and carries its account. Every fact, raw record, checkpoint, bundle, close and cache entry has the user ID, and storage paths and keys are prefixed with it. Everything a user owns can be listed and deleted by user ID. **No structure spans users:** no global hash chain, no aggregate or shared row holding several users' data. |
+| D13 | **Per-user data keys.** Payloads that can reach a copy we can't edit (raw data, claim-check bundles, anything in backups) are encrypted with the user's own key, which is itself wrapped by a master key. **The keys live in a separate key store** that is never backed up together with the data, so restoring a data backup can't bring back a destroyed key. |
+| D14 | **Events carry IDs and references, not personal data.** Personal data reaches the bus only by claim-check reference, or encrypted with the user's key. The bus log and dead letters then never hold readable personal data. |
+| D15 | **Each fact's hash is stored separately from its content.** Hash chains are built from the stored hashes, so a fact's content can be wiped (if a formal legal request ever requires it) without breaking verification of every other fact. Nothing beyond this is built for redaction. |
+| D16 | **Every storage location has a limited retention period:** backups, old object versions, the bus log, logs, metrics. **No storage keeps data indefinitely.** Logs never contain payloads. |
+
+### 2.2 Rules that keep everything else cheap
+
+- **R1. Nothing persisted refers to derived data.** Selections reference *origins*, which are fact IDs, never remainder IDs. Links reference facts.
+- **R2. Derived data is never the source of truth.** The graph, remainder IDs, checkpoints and caches can all be dropped and recomputed.
+- **R3. A period close stores its frozen output**, not just a checkpoint. Old engine versions are kept as artifacts, but they're needed only to *re-derive* a close for audit, not to display it.
+- **R4. Golden test vectors from the first commit.** Fact sets with expected outputs live in `contracts/`. Every engine implementation must pass them, which keeps the engine's language and internals changeable.
+- **R5. Contracts evolve additively.** The engine API, the plan format and the diagnostics schema only gain optional fields, under explicit versions. Diagnostic kinds are an open set: consumers must tolerate unknown kinds.
+
+### 2.3 Deleting an account
+
+"Append-only" holds **within a user's existence.** Deleting an account removes everything the user owns. It never removes individual facts from the middle of a history.
+
+| Request | What happens |
+|---|---|
+| **Delete my account** (in the app, by a formal request, or by the inactivity policy) | a **grace period** (default 30 days), then the **erasure saga**. A "delete now" option skips the grace period: it's irreversible, and an export is offered first |
+| **Disconnect an exchange** | **stops syncing and deletes the stored API credentials immediately.** The facts stay and keep counting, marked as no longer syncing. Data is **never** deleted per account: deletion is all or nothing |
+| **Delete a transaction or an import** | `Retract`: a correction, not an erasure. The fact leaves the books but stays in the history |
+
+**During the grace period** the account is frozen. Syncing is stopped, credentials are deleted, the user's jobs, reconciliation and notifications are stopped (except deletion-related messages), and billing is stopped. The user can sign in only to restore the account or export the data.
+
+**Restoring** reactivates the account with its data intact. Every connection needs a manual reconnect, and ingest backfills from the last synced point. If an exchange API returns less history than the time the account was frozen, the gap appears as a reconciliation discrepancy, which the user can fill with a CSV export.
+
+**The erasure saga:**
+1. `ErasureRequested` is published.
+2. Every service that holds user data deletes it and publishes `ErasureCompleted`. That includes the user at the external identity provider and the processors (email, analytics, payment) as far as their terms allow.
+3. The coordinator waits for **every registered consumer group**, so a newly added service can't be forgotten.
+4. The user's data key is destroyed. Copies we can't edit (backups, old object versions) become unreadable immediately.
+5. An audit record is written, without personal data.
+
+**Timeline:**
+
+```
+day 0       request → frozen (grace period)
+day 30      erasure saga: live data deleted, user key destroyed → backup copies unreadable
+day 30 + N  the last backup holding the user expires → nothing remains, not even ciphertext
+```
+
+**Kept after deletion,** declared in the privacy policy:
+- billing records, where tax law requires them, holding only what an invoice needs
+- security logs, for a short declared period
+- truly non-personal aggregate metrics
+- the list of erased user IDs, so that **restoring a backup replays every completed erasure** before the restored data is used
+
+Crypto-shredding is widely treated as effective deletion, but there's no explicit ruling that settles it for every jurisdiction, so the design doesn't rely on it alone: live deletion, key destruction **and** backup expiry together. Whether zeretra itself must *retain* any financial records is a legal question to confirm per market.
+
+## 3. Facts
+
+Facts are append-only within a user's existence (§2.3). Edits and deletions are new facts (`Retract`, then the corrected fact).
+
+Common fields: `id`, `schema_version`, `occurred_at`, `recorded_at`, `source`, `source_sequence?`, `raw_ref?`.
+
+| Fact | Purpose |
+|---|---|
+| `Exchange { scope_account, give: (asset, qty), get: (asset, qty), fee?, valuation?, kind: trade \| wrap \| migrate \| … }` | **One fill.** Buy, sell, swap and currency conversion are all this one fact. An order is only a grouping. |
+| `TransferOut { scope, qty }` / `TransferIn { scope, qty }` | Movement between accounts or wallets. |
+| `TransferLink { out, in }` | Connects the two sides of a transfer. Its absence leaves the transfer dangling. |
+| `Fee { scope, qty, for_event? }` | A fee paid in an asset. |
+| `Income { scope, qty, kind, accrued_at?, received_at, valuation? }` | Staking, interest, airdrop, mining, fork, futures P&L, other. |
+| `Expense { scope, qty, kind }` | Funding payments, interest paid, and other outflows that aren't disposals. |
+| `Slash { scope, qty }` | Loss of staked tokens. |
+| `Rebase { scope, delta, source: balance_diff \| declared }` | A balance change from a rebasing token. |
+| `Reorganization { from, outputs: [(asset, ratio, basis_fraction)], cash? }` | Split, reverse split, merger, token migration, spin-off, boot. |
+| `LotSelect { disposal, selections: [(origin, qty)] }` | A Spec ID choice. |
+| `MethodElection { scope, method, from_period }` | The method in force. |
+| `FilingElection { regime@version, period }` | Which regime book is the filing book. |
+| `ReportingCurrency { currency, from_period }` | An election, like the method. |
+| `PeriodDefinition { id, start, end, tz, kind: fiscal \| custom }` | A fiscal or custom period. |
+| `PeriodClose { period, book, frozen_output, checkpoint, facts_hash, engine@version, regime@version }` | The user's "I'm happy with this" snapshot. |
+| `PriceObservation { asset, quote, price, at, source: user \| exchange \| oracle, for_event? }` | A valuation input. A user price override is one of these. |
+| `BasisDeclaration { node_origin, cost, acquired_at }` | Supplies the unknown basis of an intake. |
+| `OpeningBalance { scope, qty, as_of, basis?, acquired_at? }` | History that starts partway through. |
+| `Adjustment { scope, delta, reason }` | An accepted, unexplained quantity difference. Its basis is unknown. |
+| `BalanceSnapshot { scope or account group, qty, at, source }` | An observed balance, used for reconciliation. |
+| `AssetInfo { asset, scale, attributes }` | Scale is used by the engine. Attributes are read only by regimes. |
+| `AssetAlias { asset, alias_of }` | Merges asset identities. |
+| `AccountInfo { account, kind: spot \| margin \| futures, group? }` | The account kind decides what's allowed. |
+| `Retract { fact, reason }` / `Dismiss { fact, reason }` | Withdraws a fact / excludes a late fact after review. |
+
+## 4. Ordering
+
+The engine owns the total order of facts. Callers never sort.
+
+1. `occurred_at`
+2. `source_sequence` (e.g. an exchange's fill sequence)
+3. fact ID
+
+**Causality overrides timestamps:** a linked `TransferIn` always sorts after its `TransferOut`, whatever the timestamps say (clocks differ between sources). The same holds for any linked pair.
+
+`BalanceSnapshot` sorts after every other fact with the same timestamp.
+
+The ordering rule is part of the engine version. A change to it is a versioned change.
+
+## 5. Numbers
+
+- **Quantities:** stored in facts as exact decimal strings (D4). Inside the engine they're big integers of base units, using the asset's `scale`. A fact with more decimals than its asset's scale is an error.
+- **Costs and values:** exact ratios inside the engine.
+- **Floating point:** never, anywhere in the money path.
+- **Rounding:** only at output (§16).
+- **Quantity splits** (e.g. dividing a pool proportionally): exact ratios, then whole base units allocated by largest remainder, ties broken by origin ID. The sum always equals the total exactly.
+
+## 6. Scopes and accounts
+
+- **A scope is `(account or wallet, asset)`.** Each scope has its own open nodes and, under AVG, its own pool.
+- **Every currency and asset has lots, including the reporting currency.** The reporting currency's gain is always exactly zero (basis = quantity), so the engine needs no special case for it. Any non-zero gain on it is a bug.
+- **Account kinds** (`spot`, `margin`, `futures`) decide what's allowed. Going negative in a `spot` scope is never a short. Shorts and liabilities exist only in `margin` scopes.
+- **Account groups** tie related accounts together for reconciliation and display.
+- **Unified exchange accounts** (one balance covering spot, margin and futures) don't reach the engine. The ingestion adapter splits them into virtual per-kind accounts, with synthetic linked transfers and a `group`. A known assumption: deciding which virtual account a shared balance belongs to is a convention. It's exact in total, but arbitrary in its internal split.
+
+## 7. Graph
+
+### 7.1 Nodes
+
+| Node | Created by | Carries |
+|---|---|---|
+| **Intake** | `Exchange` (get side), linked `TransferIn`, `Income`, `Rebase` (+), `OpeningBalance`, `Adjustment` (+), dangling `TransferIn`, a `Reorganization` output | qty, cost (possibly unknown), acquired_at, origin |
+| **Remainder** | a partial spend | qty, cost, acquired_at (inherited), origin (inherited), parent, created_by |
+| **Pool state** | an AVG intake or disposal | Q, C, the previous state |
+| **Shortfall** | a spend larger than the open quantity | qty, cost **unknown** |
+| **External sink** | a dangling `TransferOut` | — |
+
+`side: long | short` is part of the node model. Only `long` is used until margin shorts are supported.
+
+### 7.2 Spending
+
+- **Every node is spent whole, exactly once.** A partial spend produces a remainder.
+- **Conservation, exact:** for each spend, input = consumed + remainders, in both quantity and cost.
+- **One remainder for each partially spent node.** One event can produce several remainders, e.g. Spec ID across two lots.
+- **Remainder cost** = node cost − consumed cost (by subtraction), so the parts add back exactly to the node's cost.
+- **Spending isn't the same as disposal.** Whether a spending event realizes a gain is a planner decision (§10). A sale is both. A transfer out is only spent.
+
+### 7.3 Identity and lineage
+
+- **A remainder's ID is `origin@event`**, where *event* is the spending event (sale, transfer, fee, reorganization). Deterministic: no random UUIDs, no counters.
+- **`parent`** is stored on the derived node for cheap traversal. It's also derivable, and a validator checks the two agree.
+- **Origin is preserved** through transfers, reorganizations and carry-over exchanges, so Spec ID and holding periods survive moves.
+- IDs stay stable whenever the underlying relationship is unchanged, so two versions of the graph can be diffed meaningfully.
+
+## 8. Methods
+
+A method is a **matcher** (which nodes, how much) plus a **coster** (what basis each consumed part carries).
+
+| Method | Matcher | Coster |
+|---|---|---|
+| FIFO | oldest first | per node: qty × node unit cost |
+| LIFO | newest first | per node |
+| HIFO | highest unit cost first | per node |
+| Spec ID | from `LotSelect` facts | per node |
+| AVG (moving) | none needed for cost | pool: qty × C/Q |
+
+**Tie-breaks are part of each method's spec,** e.g. HIFO compares unit cost, then acquired_at, then origin ID. Note that **HIFO's choice of nodes depends on the reporting currency**, because costs are measured in it.
+
+### 8.1 AVG
+
+- **A pool state chain per scope.** Each intake or disposal produces a new pool state, so the chain is append-only, and the latest state is the AVG checkpoint.
+- **C and Q are kept exactly**, and the average is never stored rounded.
+- **Q = 0** means the next intake starts a fresh state. C must be exactly 0 at that point (asserted).
+- **A holding period under AVG,** if a regime needs one, comes from FIFO tracking edges kept alongside the pool. Cost comes from the pool, dates from the edges.
+- **Open:** periodic (total) average as a second coster. Its results aren't final until the period closes.
+
+### 8.2 Spec ID
+
+- **Selections reference origins.** The engine resolves each origin through lineage to its open node(s) in the disposal's scope.
+- **Several open nodes with the same origin in one scope** (e.g. after a transfer away and back) are treated as **one selectable pool for that origin, consumed oldest node first**.
+- **No fallback method.** A disposal with no selection (or an incomplete one) is **pending**. Suggesting selections is Smart Spec ID's job: it proposes `LotSelect` facts, and the user accepts them.
+- **Validation:** selected quantities sum to the disposal's quantity; each origin resolves to open quantity in scope; nothing is over-selected; each origin appears once (duplicates are merged).
+- **The order of entries within one selection doesn't affect the result.**
+- **Adding a selection to a past sale is a backdated fact.**
+
+### 8.3 Method changes at a period boundary
+
+| Transition | Rule |
+|---|---|
+| between lot-based methods | nothing changes. Open nodes stay, and only the matcher changes |
+| lot-based → AVG | open nodes merge into the pool: Q = Σ qty, C = Σ cost |
+| AVG → lot-based | the pool's remainder is spent into per-origin remainders (planner decision) |
+
+For AVG → lot-based:
+- **Neutral default:** a proportional split by origin. This is a neutral convention, **not** an industry standard.
+- **Regime options:** FIFO-tracked split (which has precedent: US average basis for mutual funds), or a single forwarded node.
+- **Invariant:** Σ cost = pool C and Σ qty = pool Q, exactly, using whole base units.
+
+## 9. Event semantics
+
+| Event | Spends | Creates | Realizes (core book) |
+|---|---|---|---|
+| `Exchange` (trade) | nodes of the give asset | an intake of the get asset, basis = the valuation | yes |
+| `Exchange` (wrap / migrate) | nodes of the give asset | get-asset nodes **carrying** basis, date and origin | no (carry-over) |
+| linked transfer | source nodes | destination nodes carrying basis, date and origin | no |
+| dangling `TransferOut` | nodes → external sink | — | no (diagnostic: left tracking) |
+| dangling `TransferIn` | — | an intake with **unknown** basis, unless declared | — |
+| `Fee` | nodes | — | planner decision |
+| `Income` | — | an intake at fair value (core book) | income recognized |
+| `Expense`, `Slash` | nodes | — | planner decision |
+| `Rebase` + / − | − : nodes | + : an intake | planner: basis zero or fair value; loss or reallocation |
+| `Reorganization` | every open node of `from`, in every scope | per output: qty × ratio, basis × basis_fraction, carrying date and origin | no (unless boot or a regime says so) |
+
+**Notes:**
+- **Valuation of an exchange:** the trade's own executed price when one side is the reporting currency. Otherwise a `PriceObservation`.
+- **Price precedence:** a user override for the event, then the source's own valuation, then the oracle. Realizations valued by an override say so.
+- **A swap fee** paid in the give asset, the get asset or a third asset is its own spending event within the swap.
+- **Each fill is its own event,** so each fill creates its own lot.
+- **`Reorganization` covers splits, reverse splits, mergers, migrations and spin-offs.** Output `basis_fraction`s sum exactly to 1. Cash in lieu is a separate `Exchange`. A missing basis fraction makes the outputs' costs unknown.
+
+## 10. Books, planners and regimes
+
+- **A book is** `(method elections, regime@version, reporting currency, engine version)`. Each book is its own fold over the shared facts, with its own open nodes. Books don't override each other.
+- **The core book** uses neutral planners. It's always computed and serves the economic or portfolio view.
+- **A regime book** uses a regime's planners. It's computed on demand, or when elected for filing. The user chooses which books to view, and `FilingElection` marks the filing book.
+- **Planners:** for each event, `plan(event, view) → Plan`. A regime overrides only the events it cares about, usually by calling the default planner and adjusting the result. Regimes inherit from each other (neutral → regime 2026 → regime 2027), so the difference between versions reflects the change in law.
+- **A plan is data:** spend, create, realize, adjust, diagnostics. The core validates every plan before applying it. It must spend only open nodes, once each; conserve quantity and cost (except declared intakes, outflows, realizations and adjustments); touch only declared scopes; and use only its view (no I/O, clock or randomness). A plan that fails validation becomes a `regime_violation` diagnostic.
+- **Look-ahead:** a planner may read later facts read-only, e.g. for wash sales or UK 30-day matching. The regime declares its window W. Realizations within W of the last known fact are `provisional`.
+- **Reporting-only rules** run in a reporter after the fold: holding-period classification, exemptions, period grouping, rounding mode and decimal places.
+
+## 11. Diagnostics
+
+The engine finds problems and explains them. The data layer and UI decide how to present them and help the user fix them.
+
+```
+{ kind, severity: error | warning, at, scope, blocks?, affects?, downstream?, resolve }
+```
+
+**The blocking principle:** if the *quantity flow* can still be determined, the engine continues, with unknown values flagged. If the quantity flow itself is unknown, the engine blocks from that point.
+
+| Kind | Severity | Behaviour |
+|---|---|---|
+| `pending_selection` (Spec ID) | error | **blocks** the scope from the disposal onward, and any scope it feeds through transfers |
+| `invalid_selection` | error | **blocks**, the same way |
+| `shortfall` (spend > open qty) | error; **warning** for the reporting currency | a shortfall node with unknown basis. The realization is partially computed; later results are provisional |
+| `unknown_basis` (dangling in, missing basis fraction, `Adjustment`) | error | non-blocking. Every realization touching it is incomplete |
+| `missing_price` | error, in books that need the value | non-blocking. The affected value is unknown |
+| `left_tracking` (dangling out) | warning | the nodes went to the external sink |
+| `unexplained_balance_change` / `conflicting_snapshots` | warning | reconciliation (§12) |
+| `late_facts_in_closed_period` | warning | the facts are held (§13) |
+| `stale` | error | a recalculation is queued or held. Affected numbers are marked as updating |
+| `regime_violation` | error | a bug in the regime |
+
+**HIFO caveat:** unknown costs make HIFO's choice of nodes uncertain, so in a HIFO book an unknown cost **blocks** later matching in that scope.
+
+## 12. Reconciliation
+
+- **The data layer supplies `BalanceSnapshot` facts** from any source (exchange API, upload, on-chain read).
+- **The engine compares** computed and observed quantity exactly, per scope or account group. There's no tolerance: a quantity either matches or it doesn't.
+- **A reconciler** (in the data layer) proposes explaining facts: a missing import, `Rebase`, `Fee`, `Income`, `OpeningBalance`, or `Adjustment`. The user accepts them, or a declared rule auto-accepts them (recorded as `source: auto, rule@version`, and retractable).
+- **Rule changes** don't rewrite the facts an older rule produced.
+- **Hints the reconciler can give** for negative spot balances (which are always data problems): a tiny difference suggests rounding; an intake just after suggests ordering; a gap before the first fact suggests an opening balance; otherwise, a missing import.
+
+## 13. Periods, closes and late facts
+
+- **Periods** are defined by `PeriodDefinition`, with their time zone. A regime can supply its default fiscal calendar.
+- **Elections take effect from a period.**
+- **Closing** (`PeriodClose`) freezes a period's output (R3) and pins its checkpoint. Reopening a period is a `Retract` of its close.
+- **Any change touching a closed period is held for review,** not applied. That covers late facts (`occurred_at` inside the period, `recorded_at` after the close), as well as retractions, price overrides, links, selections and declarations aimed at facts inside it. Later open periods are computed without the held changes, and a diagnostic warns that they may change.
+- **Review:** an impact summary (§14.3) right away, and a full diff from a candidate book. If accepted, the candidate becomes the book: the period reopens, the old close is kept as history, and the user can close again. If dismissed, a `Dismiss` fact is recorded.
+- **"As known on date X"**: the book computed from facts with `recorded_at ≤ X`. It explains why a past number changed.
+
+## 14. Incremental computation
+
+### 14.1 Checkpoints
+
+```
+Checkpoint { book, position, facts_hash (chained), open nodes and pools, pending/blocked, provisional }
+```
+
+`ledger` stores checkpoints, and the engine stays stateless. The chained hash `h_n = H(h_{n−1}, hash(fact_n))` lets `ledger` detect a stale checkpoint. It's built per book, never across users (D12), from the stored fact hashes (D15). Checkpoints are kept periodically, at every period boundary, and after each compute.
+
+### 14.2 What triggers what
+
+Let W be the regime's look-ahead window (0 for the core book).
+
+| Change | Resume from |
+|---|---|
+| append | the latest checkpoint at or before (new fact − W) |
+| backdated fact, or `Retract`, at X | the checkpoint at or before X − W |
+| an election effective at D | the checkpoint before D − W |
+| a price override | the valued event or time, minus W |
+| an `AssetInfo` change | from zero, for affected books |
+| a regime or engine version change | from zero. Old checkpoints are invalid |
+
+### 14.3 Components and impact
+
+- **Components** are scopes connected by carry-over links (linked transfers, carry-over exchanges, reorganizations). **The reporting currency isn't treated as a link**, because its results never depend on other assets. A change replays only the affected components. Components are in the first version.
+- **Impact** = the number of facts at or after the change point in the affected components, computed using the link structure **after** the change (a new link can merge components). It's a cheap count, available before any computation. It measures the work, not how many results change.
+
+### 14.4 Processing model (in `ledger`, recorded for context)
+
+- Recomputation runs as **background jobs** with real progress and a completion notification. Affected numbers are marked as updating. Jobs have no minimum duration.
+- **Queue:** appends and diagnostic fixes are normal priority. Rebuilds go in the regular queue. Our own engine or regime upgrades run at the lowest priority. Jobs for the same book are **coalesced**, and scheduling is **fair across users**.
+- **Charging (optional, a product decision):** metered on replayed facts and shown before the user commits, with a free allowance. Recomputation caused by engine or regime upgrades, oracle corrections or auto-accepted facts is never charged. Over the allowance, the change is held, never left silently stale.
+
+### 14.5 The property that proves it
+
+For every book, every history and every split point *k*: `resume(checkpoint_k, facts after k) == full(all facts)`, with the same graph and IDs. This includes changes that are backdated, retracted, or inside a look-ahead window.
+
+## 15. Engine contract (sketch)
+
+```
+ComputeRequest {
+  book:        { elections | override, regime@version, reporting currency }
+  facts:       [Fact]               // for the requested scopes / components
+  scopes:      [Scope]?             // empty = all
+  checkpoint:  Checkpoint?          // absent = start from zero
+  as_of:       Timestamp?
+  known_as_of: Timestamp?           // filter on recorded_at
+  engine:      Version?             // pin, to reproduce a past result
+  output:      summary | full
+}
+
+ComputeResult {
+  provenance:   { engine, regime, reporting currency, method(s), input hash }
+  realizations: [ { event, scope, qty, proceeds, basis, gain, edges, flags: incomplete | provisional | override_valued } ]
+  income:       [ ... ]
+  open:         [ open nodes and pools per scope ]
+  graph:        nodes + edges          // output = full
+  diagnostics:  [ ... ]
+  checkpoint:   Checkpoint
+}
+```
+
+Periods aren't an engine concept beyond `as_of` and time ranges. The reporter groups results by period.
+
+## 16. Output and rounding
+
+- **Every money value** is returned both exact (a ratio or a full-precision string) and rounded to the reporting currency's minor unit.
+- **gain = rounded proceeds − rounded basis.** The gain is never rounded on its own.
+- **Split amounts** (e.g. per-edge basis) are allocated by largest remainder, ties broken by node ID, so they sum exactly to the rounded total.
+- **Report totals** are the sum of rounded rows, with the exact total also given. A regime can override this.
+- **Rounding mode and decimal places** are regime parameters.
+- **Unrealized P&L** (market value − basis of open nodes) belongs to the reporter, using `PriceObservation` facts.
+
+## 17. Deployment shape
+
+- **A stateless service** in Rust (`backend/cost-basis/`). Its core is a pure library, with the service as a thin layer around it (a WASM build remains possible).
+- **Reachable only through the bus:** it consumes `BookInputReady` and publishes `BookComputed`, with input and output passed by reference. There's no synchronous endpoint. See [`architecture.md`](architecture.md) §7.
+- **`ledger`** owns storage, facts, checkpoints and jobs. Wherever this spec says "the edge" or "the caller", it means `ledger`.
+- **Every released engine artifact is kept** (R3).
+
+## 18. Out of scope for the first version (designed to be added)
+
+- **Margin:** liabilities (`Borrow`, `Repay`), interest, explicit shorts with `side: short`, all in `margin` accounts.
+- **Derivatives:** a position-ledger module sharing the engine's infrastructure, which emits cash flows into the collateral asset. **Before that:** futures realized P&L, funding and fees are imported as `Income`/`Expense` facts on the collateral.
+- **Regime-specific rules:** wash sales, UK matching, boot recognition, derivative mark-to-market.
+- **Smart Spec ID** (proposes selections), and auto-matching of transfer links (proposes links).
+- **Periodic average cost.**
+- **DeFi beyond wrapping** (LP tokens, lending, vault shares): expected to fit `Exchange.kind` with carry-over. Unverified.
+
+## 19. Decisions log
+
+| # | Decision | Why | Rejected alternatives |
+|---|---|---|---|
+| 1 | Persist facts only; everything else is derived | one source of truth; a method change or correction is just a recompute | storing lots or gains (they go stale on backdated edits) |
+| 2 | One `Exchange` fact per fill | buy, sell, swap and FX are the same operation; per-fill gives determinism and Spec ID granularity | separate Buy/Sell/Swap facts; aggregated orders |
+| 3 | The reporting currency has lots | one code path, cash balances, cheap currency switching; its gain is 0 by construction | special-casing the reporting currency |
+| 4 | Nodes spent whole once, remainders `origin@event` | append-only graph, a trivial invariant, the checkpoint is the open set | lots with a mutable remaining quantity |
+| 5 | Method = matcher + coster | AVG fits honestly; holding period under AVG is separable | AVG as proportional consumption of every lot (churn, invented detail) |
+| 6 | AVG as a pool state chain | append-only, explainable, a two-number checkpoint | a single mutable pool node |
+| 7 | Spec ID has no fallback | the engine can't know the user's intent; suggestions are Smart Spec ID's job | falling back to FIFO |
+| 8 | Spending ≠ disposal | transfers, wraps and reorganizations spend without realizing | treating every spend as a sale |
+| 9 | Overspend → shortfall node with unknown basis | keeps later results computed without inventing a basis | halting the scope (too strict); negative holdings (silently matches later buys) |
+| 10 | Books instead of regime overrides | each book is self-consistent and can be compared; regime bugs can't corrupt the core | regime as a post-processor (can't change the graph); regime overriding the core |
+| 11 | Per-event planners returning validated plans | rules can't all be predicted; the core still enforces invariants | a closed set of hooks |
+| 12 | The engine is asset-, market- and source-agnostic | one mechanism for stocks and crypto; specifics live in regimes and ingestion | asset-class logic in the core |
+| 13 | `Reorganization` unifies split, merger, migration, spin-off | the same mechanics: spend, emit, divide basis | separate fact types per action |
+| 14 | No floating point; base units internally; exact ratios | exactness, determinism across platforms, very-long-decimal tokens | `double` / `long double` (inexact, platform-dependent) |
+| 15 | Facts store decimal strings, not base units | an asset's scale can be corrected without rewriting facts | base-unit integers in storage |
+| 16 | Late changes to closed periods are held for review | numbers the user approved never change without their action | auto-apply; reject |
+| 17 | Causality over timestamps for linked pairs | sources' clocks differ | strict timestamp order |
+| 18 | Components in the first version, with the reporting currency excluded as a link | limits replay; makes impact measurable | whole-book replay only |
+| 19 | Unified accounts are split virtually in ingestion | the engine sees only spot/margin/futures | a `unified` kind in the engine |
+| 20 | Rounding only at output; report totals = Σ rounded rows | exact invariants; reports visibly add up | rounding inside the graph |
+| 21 | Append-only within a user's existence; account deletion removes everything | privacy law gives users a right to deletion; a deleted account removes no fact from the middle of a live history | facts kept forever; anonymizing instead of deleting (transaction histories are too distinctive to anonymize reliably) |
+| 22 | Hard delete in live systems, plus crypto-shredding, plus bounded backup retention | live deletion is immediate; key destruction covers copies we can't edit; expiry removes even the ciphertext | hard delete only (backups keep readable data); crypto-shredding only (no explicit legal guarantee; a key restored from a backup would undo it) |
+| 23 | Deletion is all or nothing; disconnecting stops syncing and deletes credentials | simple for users to understand and to build; credentials are pure risk once syncing stops | deleting data per account; keeping credentials after a disconnect |
+| 24 | A grace period with the account frozen; restoring needs a manual reconnect | protects against accidents and compromised accounts; nothing changes while the user decides | immediate deletion only; syncing during the grace period |
+
+## 20. Open questions
+
+1. The canonical encoding for hashing (D3).
+2. ~~gRPC or HTTP/JSON for the engine API.~~ Resolved: the engine is reached only through the bus ([`architecture.md`](architecture.md) §3, §7).
+3. Periodic average cost: needed, and when?
+4. Which regime to build first (a product decision).
+5. DeFi positions beyond wrapping.
+6. The rate of the fold before arithmetic gets slow (see §21), and whether exact ratios hold up for AVG.
+
+## 21. Measurements before relying on assumptions
+
+- **Fold cost per fact,** by method, on realistic histories (a DCA buyer, an active trader, a long AVG history). It sets the real cost of a recompute from zero.
+- **AVG denominator growth** over long random histories. If it's unbounded in practice, switching to high-precision decimal is a versioned engine decision.
+- **Node volume** with daily income and reporting-currency lots.
+- **Fact loading and transfer cost,** compared with compute. The likely bottleneck is I/O, not the fold.
+
+## 22. Testing
+
+- **Golden vectors** per method and per edge case (R4), run against every implementation.
+- **Properties:**
+  - determinism (the same input gives the same output and IDs)
+  - conservation (quantity and cost at every spend)
+  - the reporting currency's gain is always 0
+  - every method gives the same result when all intakes share one unit cost
+  - the order of entries within a Spec ID selection doesn't matter
+  - resume equals full (§14.5)
+  - AVG → lot-based conserves Q and C
+- **Differential tests** against any other implementation the engine replaces or is ported to.

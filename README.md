@@ -1,5 +1,10 @@
-# zeretra (redesign)
+# Zeretra
 
-A workspace for redesigning Zeretra. The current implementation lives at `~/workspace/code/deluang/zeretra` and is referred to here as **v1**.
+A portfolio and trading tracker.
 
-**Status:** discussion phase. Nothing has been decided and there is no code. Start with [`docs/redesign.md`](docs/redesign.md).
+**Status:** design phase. There is no code yet.
+
+## Documentation
+
+- [Cost-basis engine spec](docs/cost-basis-model.md): the model, the decisions with their reasons, and the open questions
+- [Architecture](docs/architecture.md): the services, the bus, the repository layout
