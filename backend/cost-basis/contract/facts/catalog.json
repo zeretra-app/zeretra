@@ -1,0 +1,9 @@
+{
+  "description": "Every fact kind version, the schema that defines it, and the release it arrives in (docs/cost-basis-model.md §3.3). 0.0.0 means it came with the first release: every reader knows it. A published kind version never changes; any change is the next version.",
+  "kinds": {
+    "exchange/1": { "schema": "exchange/1.schema.json", "arrives": "0.0.0" },
+    "transfer_in/1": { "schema": "transfer_in/1.schema.json", "arrives": "0.0.0" },
+    "transfer_out/1": { "schema": "transfer_out/1.schema.json", "arrives": "0.0.0" },
+    "transfer_link/1": { "schema": "transfer_link/1.schema.json", "arrives": "0.0.0" }
+  }
+}

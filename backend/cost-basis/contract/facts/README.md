@@ -10,8 +10,25 @@ the common fields, plus one schema per fact kind and version (`exchange/1`, `tra
   canonical bytes and never re-encoded.
 - The catalog records the **release each kind version arrives in** (see the root `release.toml`).
   Readers (the engine) support it from that release; writers emit it only from the next one.
-- Shared fixtures: valid facts every implementation accepts and re-emits byte for byte, and invalid
-  ones it rejects.
+- A published kind version never changes; any change, including a new enum value, is the next
+  version.
 
-Empty until the first schema. Until then, the golden vectors in [`../vectors/`](../vectors/) write
-facts in a provisional JSON form.
+## Layout
+
+| File | Holds |
+|---|---|
+| `catalog.json` | every kind version, its schema, and the release it arrives in |
+| `common.schema.json` | shared building blocks: IDs, quantities, timestamps, amounts |
+| `<kind>/<N>.schema.json` | one kind version, e.g. `exchange/1.schema.json` |
+| `fixtures/valid/`, `fixtures/invalid/` | facts every implementation must accept, and must reject (each invalid file changes one thing, named by its file name) |
+
+Schemas use URN IDs (`urn:zeretra:facts:exchange:1`), so references never depend on a domain or a
+network. `crates/contract` checks all of it, and that every golden vector's facts are valid.
+
+**Not covered yet:** that implementations re-emit valid facts byte for byte. That needs a `c1`
+encoder, whose conformance vectors are ledger's (`ledger/contract/encoding/`).
+
+## Kinds so far
+
+`exchange/1`, `transfer_in/1`, `transfer_out/1`, `transfer_link/1`: what the first golden vector
+needs. The rest of the spec's facts follow as vectors need them.

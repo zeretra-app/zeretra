@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:transfer_link:1",
+  "title": "transfer_link/1",
+  "description": "Connects the two sides of one transfer: its basis, date and origin move with the nodes (docs/cost-basis-model.md §3, §9).",
+  "type": "object",
+  "properties": {
+    "schema_version": { "const": "transfer_link/1" },
+    "id": { "$ref": "urn:zeretra:facts:common#/$defs/fact_id" },
+    "occurred_at": { "$ref": "urn:zeretra:facts:common#/$defs/timestamp" },
+    "source": { "$ref": "urn:zeretra:facts:common#/$defs/source" },
+    "out": { "description": "The transfer_out fact's ID.", "$ref": "urn:zeretra:facts:common#/$defs/fact_id" },
+    "in": { "description": "The transfer_in fact's ID.", "$ref": "urn:zeretra:facts:common#/$defs/fact_id" }
+  },
+  "required": ["schema_version", "id", "occurred_at", "source", "out", "in"],
+  "additionalProperties": false
+}

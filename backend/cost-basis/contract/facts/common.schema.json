@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:common",
+  "title": "Building blocks shared by every fact schema",
+  "description": "Every fact is c1 canonical JSON (docs/cost-basis-model.md §3.1): only strings, objects and arrays; no numbers, no null, no floating point; absent fields are omitted. Record metadata (recorded_at, actor, raw_ref, tenant) is stored next to the fact, never inside it, so it stays out of the hash.",
+  "$defs": {
+    "fact_id": {
+      "description": "Stable, namespaced, opaque (D1). Never parsed.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "account": {
+      "description": "An opaque account or wallet ID (D5).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "asset": {
+      "description": "An opaque asset ID (D5).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "quantity": {
+      "description": "A non-negative exact decimal, as the source reported it (D4): no sign, no exponent, no leading zeros, trailing zeros allowed.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+      "maxLength": 100
+    },
+    "positive_quantity": {
+      "description": "A quantity greater than zero.",
+      "allOf": [
+        { "$ref": "#/$defs/quantity" },
+        { "not": { "pattern": "^0(\\.0+)?$" } }
+      ]
+    },
+    "timestamp": {
+      "description": "RFC 3339 in UTC with exactly six fractional digits (c1).",
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{6}Z$"
+    },
+    "source": {
+      "description": "Where the fact came from: a connection, an import, or manual entry.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "sequence": {
+      "description": "The source's own order for facts with equal timestamps (§4), as a decimal integer string.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 40
+    },
+    "amount": {
+      "description": "An asset and a positive quantity of it.",
+      "type": "object",
+      "properties": {
+        "asset": { "$ref": "#/$defs/asset" },
+        "qty": { "$ref": "#/$defs/positive_quantity" }
+      },
+      "required": ["asset", "qty"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:exchange:1",
+  "title": "exchange/1",
+  "description": "One fill: buy, sell, swap and currency conversion are all this fact (docs/cost-basis-model.md §3). The account gives one asset and gets another.",
+  "type": "object",
+  "properties": {
+    "schema_version": { "const": "exchange/1" },
+    "id": { "$ref": "urn:zeretra:facts:common#/$defs/fact_id" },
+    "occurred_at": { "$ref": "urn:zeretra:facts:common#/$defs/timestamp" },
+    "source": { "$ref": "urn:zeretra:facts:common#/$defs/source" },
+    "source_sequence": { "$ref": "urn:zeretra:facts:common#/$defs/sequence" },
+    "account": { "$ref": "urn:zeretra:facts:common#/$defs/account" },
+    "give": { "$ref": "urn:zeretra:facts:common#/$defs/amount" },
+    "get": { "$ref": "urn:zeretra:facts:common#/$defs/amount" },
+    "fee": {
+      "description": "A fee paid in the same fill.",
+      "$ref": "urn:zeretra:facts:common#/$defs/amount"
+    },
+    "valuation": {
+      "description": "What the fill was worth, when the source states it: used as proceeds when neither side is the reporting currency.",
+      "$ref": "urn:zeretra:facts:common#/$defs/amount"
+    },
+    "kind": {
+      "description": "trade realizes a gain; wrap and migrate carry basis, date and origin over (§9).",
+      "enum": ["trade", "wrap", "migrate"]
+    }
+  },
+  "required": ["schema_version", "id", "occurred_at", "source", "account", "give", "get", "kind"],
+  "additionalProperties": false
+}

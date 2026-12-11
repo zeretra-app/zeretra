@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:transfer_in:1",
+  "title": "transfer_in/1",
+  "description": "An asset arriving in an account or wallet. Linked to its transfer_out by a transfer_link; unlinked, it's an intake with unknown basis, except in the reporting currency (docs/cost-basis-model.md §9).",
+  "type": "object",
+  "properties": {
+    "schema_version": { "const": "transfer_in/1" },
+    "id": { "$ref": "urn:zeretra:facts:common#/$defs/fact_id" },
+    "occurred_at": { "$ref": "urn:zeretra:facts:common#/$defs/timestamp" },
+    "source": { "$ref": "urn:zeretra:facts:common#/$defs/source" },
+    "source_sequence": { "$ref": "urn:zeretra:facts:common#/$defs/sequence" },
+    "account": { "$ref": "urn:zeretra:facts:common#/$defs/account" },
+    "asset": { "$ref": "urn:zeretra:facts:common#/$defs/asset" },
+    "qty": { "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity" }
+  },
+  "required": ["schema_version", "id", "occurred_at", "source", "account", "asset", "qty"],
+  "additionalProperties": false
+}

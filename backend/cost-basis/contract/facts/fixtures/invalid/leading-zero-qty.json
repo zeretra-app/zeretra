@@ -1,0 +1,16 @@
+{
+  "schema_version": "exchange/1",
+  "id": "binance:acct-1:fill-123",
+  "occurred_at": "2026-01-02T03:04:05.123456Z",
+  "source": "conn-binance-1",
+  "account": "acct-1",
+  "give": {
+    "asset": "USD",
+    "qty": "1000000.00"
+  },
+  "get": {
+    "asset": "XYZ",
+    "qty": "01.5"
+  },
+  "kind": "trade"
+}

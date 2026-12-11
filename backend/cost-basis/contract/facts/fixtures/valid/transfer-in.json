@@ -1,0 +1,9 @@
+{
+  "schema_version": "transfer_in/1",
+  "id": "wallet-1:tx-10:1",
+  "occurred_at": "2026-01-03T00:10:00.000000Z",
+  "source": "conn-wallet-1",
+  "account": "wallet-1",
+  "asset": "XYZ",
+  "qty": "499.9"
+}

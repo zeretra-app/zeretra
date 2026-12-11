@@ -1,0 +1,8 @@
+{
+  "schema_version": "transfer_link/1",
+  "id": "link:binance:acct-1:withdrawal-7",
+  "occurred_at": "2026-01-03T00:10:00.000000Z",
+  "source": "matcher",
+  "out": "binance:acct-1:withdrawal-7",
+  "in": "wallet-1:tx-10:1"
+}

@@ -1,0 +1,25 @@
+{
+  "schema_version": "exchange/1",
+  "id": "binance:acct-1:fill-124",
+  "occurred_at": "2026-01-02T03:04:05.123456Z",
+  "source": "conn-binance-1",
+  "account": "acct-1",
+  "give": {
+    "asset": "BTC",
+    "qty": "0.50000000"
+  },
+  "get": {
+    "asset": "ETH",
+    "qty": "7.25"
+  },
+  "kind": "trade",
+  "fee": {
+    "asset": "BNB",
+    "qty": "0.001"
+  },
+  "valuation": {
+    "asset": "USD",
+    "qty": "30000.00"
+  },
+  "source_sequence": "42"
+}

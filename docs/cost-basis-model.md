@@ -93,7 +93,9 @@ Crypto-shredding is widely treated as effective deletion, but there's no explici
 
 Facts are append-only within a tenant's existence (§2.3). Edits and deletions are new facts (`Retract`, then the corrected fact).
 
-Common fields: `id`, `schema_version`, `occurred_at`, `recorded_at`, `source`, `source_sequence?`, `raw_ref?`.
+Common fields of every fact: `id`, `schema_version` (the kind and its version, e.g. `exchange/1`), `occurred_at`, `source`, `source_sequence?`.
+
+**Record metadata** is stored next to each fact, never inside it: `recorded_at`, the actor, `raw_ref`, the tenant. It stays out of the canonical bytes, and so out of the hash (§3.1). The engine still receives `recorded_at` with each fact in a bundle, for `known_as_of` (§15).
 
 | Fact | Purpose |
 |---|---|
@@ -153,7 +155,7 @@ Stored hashes name their algorithm and encoding: `sha256:c1:<hex>` (D18).
 
 - **Fact schemas are JSON Schema (2020-12)** in `backend/cost-basis/contract/facts/`, maintained by cost-basis ([`architecture.md`](architecture.md) §11.1): the common fields, plus one schema per fact kind and version. The schema describes exactly the shape that's hashed and stored, so there's one representation and nothing to translate. Facts never travel in events (D14), so they don't need the bus's Protobuf.
 - **Facts are stored as their exact canonical bytes** (`c1`), e.g. a `text` column, never `jsonb` (which reorders keys). A fact's hash is the hash of its stored bytes, and **nothing is ever re-encoded**, so a reader that doesn't know a newer field can't change a hash.
-- **Bundles** to the engine carry the canonical facts as JSON lines, compressed.
+- **Bundles** to the engine carry the canonical facts as JSON lines, compressed, each with its `recorded_at` beside it.
 - **Types in each language** are generated from the schemas where the generator is good, and hand-written otherwise. Either way they're held to the schemas by **shared fixtures**: valid facts every implementation accepts and re-emits byte for byte, and invalid ones it rejects.
 
 ### 3.3 Compatibility between releases
@@ -161,7 +163,7 @@ Stored hashes name their algorithm and encoding: `sha256:c1:<hex>` (D18).
 The engine is deployed separately from the services that write facts, so different releases run side by side. The rule is that **a reader never meets a fact it can't read**, by construction:
 
 1. **One release number** lives in the root `release.toml`, read by every component, so a release means the same thing to Go and Rust.
-2. **The fact catalog records the release each kind version arrives in** (`exchange/2` arrives in `0.4.0`), the way flagwise's open enums record each value's arrival.
+2. **The fact catalog** (`contract/facts/catalog.json`) **records the release each kind version arrives in**; `0.0.0` means it came with the first release. **A published kind version never changes:** any change, including a new enum value, is the next version (`exchange/2` arrives in `0.4.0`), the way flagwise's open enums record each value's arrival.
 3. **Readers first, writers one release later.** The engine reads `exchange/2` from `0.4.0`. Writers (`ingest`, manual entry through `ledger`) **refuse to write it until `0.5.0`**: the refusal is in their code, and a contract test checks that no writer emits a kind version arriving in its own release or later. An engine one release behind therefore never meets it.
 4. **The engine is strict anyway,** as a backstop for what the static rule can't cover (an engine rolled back more than one release, a deployment that skipped a release). It checks the bundle's manifest **before reading it**, and every fact while parsing. An unknown kind, a newer version, or an unknown field in a known version makes the whole result `unsupported_input`, with **no output at all**. A partial result built from facts the engine doesn't fully understand is never produced.
 5. **Lenient readers** (the web app, displays) may ignore what they don't know. The engine never does: an unknown field can change the money.

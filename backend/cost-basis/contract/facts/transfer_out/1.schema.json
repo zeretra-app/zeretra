@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:transfer_out:1",
+  "title": "transfer_out/1",
+  "description": "An asset leaving an account or wallet. It spends nodes without realizing a gain; unlinked, the nodes go to an external sink (docs/cost-basis-model.md §9).",
+  "type": "object",
+  "properties": {
+    "schema_version": { "const": "transfer_out/1" },
+    "id": { "$ref": "urn:zeretra:facts:common#/$defs/fact_id" },
+    "occurred_at": { "$ref": "urn:zeretra:facts:common#/$defs/timestamp" },
+    "source": { "$ref": "urn:zeretra:facts:common#/$defs/source" },
+    "source_sequence": { "$ref": "urn:zeretra:facts:common#/$defs/sequence" },
+    "account": { "$ref": "urn:zeretra:facts:common#/$defs/account" },
+    "asset": { "$ref": "urn:zeretra:facts:common#/$defs/asset" },
+    "qty": { "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity" }
+  },
+  "required": ["schema_version", "id", "occurred_at", "source", "account", "asset", "qty"],
+  "additionalProperties": false
+}

@@ -1,12 +1,22 @@
-//! Loads the golden vectors from `backend/cost-basis/contract/vectors` (spec R4). The format is
-//! provisional (`contract/vectors/README.md`): facts and expected outputs stay JSON values until the fact
-//! schema is settled.
+//! Reads cost-basis's contract (`backend/cost-basis/contract/`): the fact schemas, their catalog
+//! and fixtures, and the golden vectors (spec R4). Facts stay JSON values here: they're checked
+//! against the schemas, not parsed into engine types. Expected outputs keep a provisional format
+//! (`contract/vectors/README.md`).
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-/// Where the vectors live, relative to this crate.
+/// The contract folder, relative to this crate.
+pub const CONTRACT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contract");
+
+/// The golden vectors.
 pub const VECTORS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contract/vectors");
+
+/// The fact schemas, their catalog and fixtures.
+pub const FACTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contract/facts");
+
+/// The release every component shares (`release.toml` at the repository root).
+pub const RELEASE_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../release.toml");
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,8 +51,8 @@ pub struct Expected {
     pub diagnostics: Vec<serde_json::Value>,
 }
 
-/// Every case file under `dir`, sorted by path so runs are deterministic.
-pub fn case_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+/// Every JSON file under `dir`, sorted by path so runs are deterministic.
+pub fn json_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(current) = pending.pop() {
@@ -60,7 +70,13 @@ pub fn case_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 /// Reads and parses one case.
-pub fn load(path: &Path) -> Result<Case, String> {
+pub fn load_case(path: &Path) -> Result<Case, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Reads and parses any JSON file.
+pub fn load_json(path: &Path) -> Result<serde_json::Value, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }

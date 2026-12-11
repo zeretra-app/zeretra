@@ -1,0 +1,10 @@
+{
+  "schema_version": "transfer_out/1",
+  "id": "binance:acct-1:withdrawal-7",
+  "occurred_at": "2026-01-03T00:00:00.000000Z",
+  "source": "conn-binance-1",
+  "account": "acct-1",
+  "asset": "XYZ",
+  "qty": "500",
+  "source_sequence": "0"
+}
