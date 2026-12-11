@@ -61,7 +61,7 @@
 - **A service consumes its own internal events directly** and never routes its internal flow through the hub.
 - **Internal events never leak.** No other service subscribes to them, and they never appear on the hub. Whatever another service needs becomes an explicit integration event.
 - **Translation at the boundary is explicit:** a small, reviewed mapping from internal to integration events. It's also where personal data is stripped or turned into references.
-- **Internal storage still follows the data rules:** partitioned by user, with a retention limit, and covered by erasure (`cost-basis-model.md` D12, D16, §2.3).
+- **Internal storage still follows the data rules:** partitioned by tenant, with a retention limit, and covered by erasure (`cost-basis-model.md` D12, D16, §2.3).
 
 ### 4.1 Integration event contracts
 
@@ -81,6 +81,7 @@ Each event type is described in an **event catalog** in `contracts/events/`:
 **Evolution rules:**
 - Consumers ignore fields they don't know.
 - **Open enums:** every enum records the release each value arrived in. Readers learn a value one release before writers may emit it, so a consumer one release behind never meets an unknown value.
+- **Every event carries its tenant and actor** in the envelope (§10).
 - **Payloads are IDs and references, not personal data** (`cost-basis-model.md` D14). Large inputs and outputs travel by **claim-check**: the event carries a reference to stored data, never the data itself.
 - **Event IDs are deterministic,** derived from what the event describes (source IDs, fact IDs, input hashes), never random. This is what makes reliable publishing possible without a shared outbox (§6).
 
@@ -216,7 +217,7 @@ credential ──encrypted with──▶ per-connection key ──wrapped by─�
  (ingest storage)               (ingest storage, wrapped)          (never leaves the key management service)
 ```
 
-- **One key per connection.** Disconnecting destroys it, so backup copies of the credential become unreadable immediately. It's separate from the per-user data key (`cost-basis-model.md` D13), which has a different purpose, so either can be rotated or destroyed without touching the other.
+- **One key per connection.** Disconnecting destroys it, so backup copies of the credential become unreadable immediately. It's separate from the per-tenant data key (`cost-basis-model.md` D13), which has a different purpose, so either can be rotated or destroyed without touching the other.
 - **The master key never leaves the key management service.** A database dump or backup alone is useless.
 - **Ciphertext records its key version,** so keys can be rotated.
 - **Key management sits behind a small interface:** generate a data key, wrap, unwrap, rewrap, destroy. Drivers for cloud KMS and Vault. A **local driver** exists for tests and development only, and a service refuses to start with it in a production configuration.
@@ -259,7 +260,66 @@ ingest does two kinds of work with very different risk: **handling untrusted inp
 - **Deployed environments get them from a secret manager,** injected at startup, and short-lived where possible (e.g. database credentials issued per instance).
 - **Bus member secrets come from the join flow** (a one-time token exchanged for a secret), so they're rotated by joining again.
 
-## 10. Repository layout
+## 10. Tenant isolation
+
+**Requirement:** one tenant's data can never reach another tenant, even through a bug. No single layer is trusted alone.
+
+### 10.1 Tenants, users and grants
+
+| Concept | Means |
+|---|---|
+| **tenant ID** | who **owns** the data: the partition key everywhere (rows, objects, events, keys; `cost-basis-model.md` D12) |
+| **user ID** | who is **logged in** and acting |
+| **grant** | which user may act on which tenant, and how |
+
+**For now:** at sign-up, one tenant is created with the user as its owner. Nothing about sharing is built. Because data is keyed by tenant, sharing later is purely additive.
+
+**Later (designed, not built):**
+- `Grant { tenant, user, role: owner | editor | viewer, granted_by, expires_at? }`, possibly scoped to part of a tenant (one account, reports only).
+- **Invites:** the owner invites by email, which creates a pending grant; the invitee accepts after signing up or logging in.
+- **Switching:** a user with grants on several tenants (an accountant, say) picks the tenant they work in. The token says who the user is, and the request says which tenant.
+- **Authorization:** grants are owned by one service (likely `identity`), published as events, and **each service keeps a local copy** to check requests against. No synchronous call to an access service; a revoke takes effect within the bus delay. Grants aren't put in tokens, where a revoke would only take effect at expiry.
+- **Deletion:** an owner deleting their account deletes the tenant and every grant on it. A user with only grants on other tenants loses those grants, and their actor references in those tenants are pseudonymized by the erasure saga.
+
+### 10.2 Isolation layers
+
+| Layer | Mechanism |
+|---|---|
+| **Application** | storage access requires a tenant context. There's no query path without one, so a missing filter fails loudly instead of leaking |
+| **Storage** | **tenant data is protected at the storage layer, not only by application filters.** Each service chooses its storage, but must meet this requirement. **Reference implementation:** Postgres row-level security on every tenant table, with the tenant set per transaction |
+| **Database roles** (reference) | **owner** for migrations only; **runtime**, which can't bypass row-level security; **system** for explicitly cross-tenant work (retention purges, the erasure saga), used rarely and audited |
+| **Object storage** | tenant-prefixed paths. Claim-check references are unguessable, and a consumer checks that a reference's tenant matches the event's tenant before reading |
+| **Bus** | every event envelope carries its **tenant** and **actor**. Consumers set their tenant context from it |
+| **Compute** | a cost-basis job is one book, so one tenant. Jobs never mix tenants |
+| **Encryption** | the per-tenant data key (`cost-basis-model.md` D13): one tenant's ciphertext can't be read with another's key |
+| **Caches** | the tenant ID is part of every cache key |
+
+A service that chooses storage other than the Postgres reference brings **equivalent enforcement and equivalent checks** (§12).
+
+### 10.3 Shared global data
+
+Some data is global by nature and therefore **holds no personal data**: asset metadata and aliases, prices from the oracle, regime definitions and engine artifacts, exchange metadata. It lives in clearly separate tables or namespaces without tenant IDs, and a check ensures a global table never references a tenant or user.
+
+### 10.4 Actors
+
+Every fact and event records its **actor**: a user, the system, an automatic rule, or support staff. It answers "who changed this?" (provenance, `cost-basis-model.md` D11).
+
+### 10.5 Support access
+
+| Access | Rule |
+|---|---|
+| **Metadata, always** | staff can see operational data that isn't financial: account status, connection health, sync errors and codes, job state, diagnostic kinds and counts, versions. Never balances, trades, gains or positions. Most support questions are answered here, which is one reason diagnostics carry kinds, positions and fact IDs rather than amounts |
+| **Data, with the user's grant** | a time-limited, revocable grant, read-only by default, made nearly free for the user: a checkbox when opening a ticket, or a one-tap approval of a request from support. It expires when the ticket closes or after 24–72 hours. Write actions on the user's behalf need an explicit editor grant. Users may opt into standing consent ("support may view my account whenever I open a ticket") as a setting |
+| **Emergency** | for cases where the user can't consent (a security incident, data corruption, a legal obligation): two staff members approve, with a written reason; time-limited, audited, reviewed afterwards, and the user is notified unless the law forbids it |
+| **Never** | standing access to financial data |
+
+**Supporting rules:**
+- Staff log in through a separate identity provider (or a separate tenant of it), with mandatory multi-factor authentication. Never with user accounts.
+- Staff tools are a separate admin app.
+- Users can see a log of every grant and what was done under it.
+- Legal requests from authorities follow their own documented process, outside support tooling.
+
+## 11. Repository layout
 
 ```
 zeretra/
@@ -296,15 +356,16 @@ zeretra/
 - **Folders aren't deployments.** Several services can run in one process at first, as long as they keep separate folders, storage and contracts.
 - **Folders are created when work on them starts,** not in advance.
 
-## 11. Enforcement (planned)
+## 12. Enforcement (planned)
 
 Rules nobody checks erode. Following flagwise:
 - **An import-boundary lint:** no service imports another; `contracts/` and `sdk/` never import services.
 - **A text lint** for rules that only show in the source, e.g. a service's SQL naming another service's storage.
 - **Each service boots alone** on its own storage, in a test.
 - **A topology test suite** proving that every service can be detached and run as its own process.
+- **Tenant isolation checks** (for the Postgres reference): every tenant table has a row-level security policy; no runtime role can bypass it; no global table references a tenant or user; a cross-tenant test per service proves one tenant can't read another's data. A service on other storage brings equivalent checks.
 
-## 12. Decisions log
+## 13. Decisions log
 
 | # | Decision | Why | Rejected alternatives |
 |---|---|---|---|
@@ -326,12 +387,16 @@ Rules nobody checks erode. Following flagwise:
 | 16 | Read-only exchange keys: withdrawal refused, trading refused by default, where permissions can be checked; a strong warning where they can't | limits what a stolen key can do, which matters more than who can read it | accepting any key; refusing exchanges whose permissions can't be checked |
 | 17 | Envelope encryption with one key per connection, behind a key management interface | a dump or backup alone is useless; disconnecting makes backup copies unreadable at once; the provider can be swapped | encrypting with one application key; a file-based master key in production |
 | 18 | Roles inside ingest (api, importer, connector) with separate permissions | a parsing bug can't reach credentials; only the connector can decrypt, and its egress is restricted | one process with every permission; a separate connector service (credentials would have to cross a service boundary) |
+| 19 | Tenant ID separate from user ID; access through grants | sharing, accountants and support access later become additive, with no data migration | partitioning by the logged-in user's ID |
+| 20 | Storage-level isolation as a stated requirement, with Postgres row-level security as the reference | consistent with services choosing their own internals, while forbidding application-only filtering | requiring Postgres everywhere; application filters alone |
+| 21 | Grants owned by one service, published as events, kept locally by each service | revokes take effect within the bus delay, with no synchronous call | grants in tokens (revoke only at expiry); asking an access service per request |
+| 22 | Support access: metadata always, data only with a low-friction user grant, two-person emergency access | a compromised or curious staff account can't browse anyone's finances, at the cost of one click in rare cases | standing access to financial data |
 
-## 13. Open and deferred
+## 14. Open and deferred
 
 1. **Deferred:** the hub's internals and backbone (Postgres first, likely).
 2. **Open:** who owns pushing updates to clients (`ledger` or a notifier).
-3. **Open:** whether an `identity` service is needed at all.
+3. **Open:** whether an `identity` service is needed. With an external identity provider it has little to do now, but it's the likely owner of access grants once sharing exists (§10.1).
 4. **Open:** generating one public API spec per release from the services' `api/` folders.
-5. **Open:** how self-custody (DEX) wallets are tracked: which chains, xpubs vs. address lists, how on-chain activity becomes facts.
-6. **Open (from the flagwise comparison):** each service's internal layout; shared primitives such as an injected clock; tenant isolation (row-level security, separate database roles); timers; health and readiness checks; test suites for the services.
+5. **Deferred to the first DEX integration:** how self-custody (DEX) wallets are tracked: which chains, xpubs vs. address lists, how on-chain activity becomes facts, and whether it stays an adapter inside `ingest`. It's ingestion work: the engine and the fact model already cover the concepts it needs.
+6. **Open (from the flagwise comparison):** each service's internal layout; shared primitives such as an injected clock; timers; health and readiness checks; test suites for the services.

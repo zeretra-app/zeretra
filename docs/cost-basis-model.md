@@ -36,9 +36,9 @@ These decisions shape persisted data and external references, so they're cheap n
 | D9 | **Raw source data is kept immutable** (original file rows, API payloads), and each fact links to its raw record, so improved adapters can re-derive facts. *(This is a data-layer obligation, recorded here because the engine's facts depend on it.)* |
 | D10 | **Every ordering input is present in facts** from day one (`source_sequence`, link references), even if unused at first. |
 | D11 | **Provenance on every fact:** `source` (user, import, api, auto, synthetic, oracle) and `rule@version` for generated facts. |
-| D12 | **Everything persisted is partitioned by user,** and carries its account. Every fact, raw record, checkpoint, bundle, close and cache entry has the user ID, and storage paths and keys are prefixed with it. Everything a user owns can be listed and deleted by user ID. **No structure spans users:** no global hash chain, no aggregate or shared row holding several users' data. |
-| D13 | **Per-user data keys.** Payloads that can reach a copy we can't edit (raw data, claim-check bundles, anything in backups) are encrypted with the user's own key, which is itself wrapped by a master key. **The keys live in a separate key store** that is never backed up together with the data, so restoring a data backup can't bring back a destroyed key. |
-| D14 | **Events carry IDs and references, not personal data.** Personal data reaches the bus only by claim-check reference, or encrypted with the user's key. The bus log and dead letters then never hold readable personal data. |
+| D12 | **Everything persisted is partitioned by tenant,** and carries its account. The **tenant ID** (who owns the data) is separate from the **user ID** (who is logged in and acting): at sign-up one tenant is created with the user as its owner, and access to a tenant is a grant ([`architecture.md`](architecture.md) §10). Every fact, raw record, checkpoint, bundle, close and cache entry has the tenant ID, and storage paths and keys are prefixed with it. Everything a tenant owns can be listed and deleted by tenant ID. **No structure spans tenants:** no global hash chain, no aggregate or shared row holding several tenants' data. Global reference data (assets, prices, regimes) holds no personal data. |
+| D13 | **Per-tenant data keys.** Payloads that can reach a copy we can't edit (raw data, claim-check bundles, anything in backups) are encrypted with the tenant's own key, which is itself wrapped by a master key. **The keys live in a separate key store** that is never backed up together with the data, so restoring a data backup can't bring back a destroyed key. |
+| D14 | **Events carry IDs and references, not personal data.** Personal data reaches the bus only by claim-check reference, or encrypted with the tenant's key. Every event carries its **tenant and actor**. The bus log and dead letters then never hold readable personal data. |
 | D15 | **Each fact's hash is stored separately from its content.** Hash chains are built from the stored hashes, so a fact's content can be wiped (if a formal legal request ever requires it) without breaking verification of every other fact. Nothing beyond this is built for redaction. |
 | D16 | **Every storage location has a limited retention period:** backups, old object versions, the bus log, logs, metrics. **No storage keeps data indefinitely.** Logs never contain payloads. |
 | D17 | **No place for wallet spending secrets.** The fact model and every other schema have no type that could hold a seed phrase or private key, and credentials of any kind are never facts. Facts describe what happened, never how to act on an account. See [`architecture.md`](architecture.md) §9. |
@@ -53,7 +53,7 @@ These decisions shape persisted data and external references, so they're cheap n
 
 ### 2.3 Deleting an account
 
-"Append-only" holds **within a user's existence.** Deleting an account removes everything the user owns. It never removes individual facts from the middle of a history.
+"Append-only" holds **within a tenant's existence.** Deleting an account deletes the tenant the user owns, with everything in it. (Once sharing exists, a user who only has grants on other tenants loses just those grants, and their actor references in those tenants are pseudonymized.) It never removes individual facts from the middle of a history.
 
 | Request | What happens |
 |---|---|
@@ -69,7 +69,7 @@ These decisions shape persisted data and external references, so they're cheap n
 1. `ErasureRequested` is published.
 2. Every service that holds user data deletes it and publishes `ErasureCompleted`. That includes the user at the external identity provider and the processors (email, analytics, payment) as far as their terms allow.
 3. The coordinator waits for **every registered consumer group**, so a newly added service can't be forgotten.
-4. The user's data key is destroyed. Copies we can't edit (backups, old object versions) become unreadable immediately.
+4. The tenant's data key is destroyed. Copies we can't edit (backups, old object versions) become unreadable immediately.
 5. An audit record is written, without personal data.
 
 **Timeline:**
@@ -84,13 +84,13 @@ day 30 + N  the last backup holding the user expires → nothing remains, not ev
 - billing records, where tax law requires them, holding only what an invoice needs
 - security logs, for a short declared period
 - truly non-personal aggregate metrics
-- the list of erased user IDs, so that **restoring a backup replays every completed erasure** before the restored data is used
+- the list of erased tenant and user IDs, so that **restoring a backup replays every completed erasure** before the restored data is used
 
 Crypto-shredding is widely treated as effective deletion, but there's no explicit ruling that settles it for every jurisdiction, so the design doesn't rely on it alone: live deletion, key destruction **and** backup expiry together. Whether zeretra itself must *retain* any financial records is a legal question to confirm per market.
 
 ## 3. Facts
 
-Facts are append-only within a user's existence (§2.3). Edits and deletions are new facts (`Retract`, then the corrected fact).
+Facts are append-only within a tenant's existence (§2.3). Edits and deletions are new facts (`Retract`, then the corrected fact).
 
 Common fields: `id`, `schema_version`, `occurred_at`, `recorded_at`, `source`, `source_sequence?`, `raw_ref?`.
 
@@ -306,7 +306,7 @@ The engine finds problems and explains them. The data layer and UI decide how to
 Checkpoint { book, position, facts_hash (chained), open nodes and pools, pending/blocked, provisional }
 ```
 
-`ledger` stores checkpoints, and the engine stays stateless. The chained hash `h_n = H(h_{n−1}, hash(fact_n))` lets `ledger` detect a stale checkpoint. It's built per book, never across users (D12), from the stored fact hashes (D15). Checkpoints are kept periodically, at every period boundary, and after each compute.
+`ledger` stores checkpoints, and the engine stays stateless. The chained hash `h_n = H(h_{n−1}, hash(fact_n))` lets `ledger` detect a stale checkpoint. It's built per book, never across tenants (D12), from the stored fact hashes (D15). Checkpoints are kept periodically, at every period boundary, and after each compute.
 
 ### 14.2 What triggers what
 
@@ -412,10 +412,11 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
 | 18 | Components in the first version, with the reporting currency excluded as a link | limits replay; makes impact measurable | whole-book replay only |
 | 19 | Unified accounts are split virtually in ingestion | the engine sees only spot/margin/futures | a `unified` kind in the engine |
 | 20 | Rounding only at output; report totals = Σ rounded rows | exact invariants; reports visibly add up | rounding inside the graph |
-| 21 | Append-only within a user's existence; account deletion removes everything | privacy law gives users a right to deletion; a deleted account removes no fact from the middle of a live history | facts kept forever; anonymizing instead of deleting (transaction histories are too distinctive to anonymize reliably) |
+| 21 | Append-only within a tenant's existence; account deletion removes the owner's tenant | privacy law gives users a right to deletion; a deleted account removes no fact from the middle of a live history | facts kept forever; anonymizing instead of deleting (transaction histories are too distinctive to anonymize reliably) |
 | 22 | Hard delete in live systems, plus crypto-shredding, plus bounded backup retention | live deletion is immediate; key destruction covers copies we can't edit; expiry removes even the ciphertext | hard delete only (backups keep readable data); crypto-shredding only (no explicit legal guarantee; a key restored from a backup would undo it) |
 | 23 | Deletion is all or nothing; disconnecting stops syncing and deletes credentials | simple for users to understand and to build; credentials are pure risk once syncing stops | deleting data per account; keeping credentials after a disconnect |
 | 24 | A grace period with the account frozen; restoring needs a manual reconnect | protects against accidents and compromised accounts; nothing changes while the user decides | immediate deletion only; syncing during the grace period |
+| 25 | Partition by tenant, with the user ID separate | sharing, households, accountants and support grants later become additive (grants), with no data migration | partitioning by the logged-in user's ID |
 
 ## 20. Open questions
 
