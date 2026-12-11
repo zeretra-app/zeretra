@@ -1,0 +1,57 @@
+{
+  "description": "FIFO spends the oldest lot whole, then part of the next, leaving a remainder that keeps its origin and date.",
+  "book": { "method": "fifo", "reporting_currency": "USD", "regime": "neutral" },
+  "assets": [
+    { "id": "USD", "scale": 2 },
+    { "id": "XYZ", "scale": 8 }
+  ],
+  "facts": [
+    {
+      "id": "f0", "kind": "transfer_in", "occurred_at": "2026-01-01T00:00:00Z",
+      "account": "acct-1", "asset": "USD", "qty": "2200000.00"
+    },
+    {
+      "id": "f1", "kind": "exchange", "occurred_at": "2026-01-02T00:00:00Z", "account": "acct-1",
+      "give": { "asset": "USD", "qty": "1000000.00" }, "get": { "asset": "XYZ", "qty": "10000" }
+    },
+    {
+      "id": "f2", "kind": "exchange", "occurred_at": "2026-02-02T00:00:00Z", "account": "acct-1",
+      "give": { "asset": "USD", "qty": "1200000.00" }, "get": { "asset": "XYZ", "qty": "10000" }
+    },
+    {
+      "id": "f3", "kind": "exchange", "occurred_at": "2026-03-02T00:00:00Z", "account": "acct-1",
+      "give": { "asset": "XYZ", "qty": "11000" }, "get": { "asset": "USD", "qty": "1210000.00" }
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1", "scope": { "account": "acct-1", "asset": "USD" },
+        "qty": "1000000.00", "proceeds": "1000000.00", "basis": "1000000.00", "gain": "0.00"
+      },
+      {
+        "event": "f2", "scope": { "account": "acct-1", "asset": "USD" },
+        "qty": "1200000.00", "proceeds": "1200000.00", "basis": "1200000.00", "gain": "0.00"
+      },
+      {
+        "event": "f3", "scope": { "account": "acct-1", "asset": "XYZ" },
+        "qty": "11000", "proceeds": "1210000.00", "basis": "1120000.00", "gain": "90000.00",
+        "edges": [
+          { "node": "f1", "qty": "10000", "cost": "1000000.00" },
+          { "node": "f2", "qty": "1000", "cost": "120000.00" }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": "f2@f3", "scope": { "account": "acct-1", "asset": "XYZ" },
+        "qty": "9000", "cost": "1080000.00", "acquired_at": "2026-02-02T00:00:00Z", "origin": "f2"
+      },
+      {
+        "node": "f3", "scope": { "account": "acct-1", "asset": "USD" },
+        "qty": "1210000.00", "cost": "1210000.00", "acquired_at": "2026-03-02T00:00:00Z", "origin": "f3"
+      }
+    ],
+    "diagnostics": []
+  }
+}

@@ -1,0 +1,118 @@
+// The bus member protocol (docs/architecture.md §5). Draft: the shape is settled, the details are
+// not, and nothing implements it yet. Every service is a member: it joins with a one-time token,
+// publishes the event types it owns, and reads its consumer groups over one delivery stream each.
+
+syntax = "proto3";
+
+package zeretra.bus.v1;
+
+import "google/protobuf/timestamp.proto";
+
+service Bus {
+  // Exchanges a one-time join token for the member's own secret, declaring what it owns and reads.
+  rpc Join(JoinRequest) returns (JoinResponse);
+  // Publishes events the member owns. Idempotent by event ID; a batch is accepted or refused whole.
+  rpc Publish(PublishRequest) returns (PublishResponse);
+  // One stream per consumer group: deliveries down; acks, fails and credits up.
+  rpc Deliver(stream FromMember) returns (stream ToMember);
+}
+
+message JoinRequest {
+  string token = 1;
+  // Event types the member publishes, as "name.vN" from the event catalog.
+  repeated string owns = 2;
+  repeated GroupSpec groups = 3;
+}
+
+message GroupSpec {
+  string name = 1;
+  // Event types the group reads, as "name.vN".
+  repeated string types = 2;
+}
+
+message JoinResponse {
+  string member = 1;
+  // Sent on every later call. Never logged.
+  string secret = 2;
+}
+
+message Actor {
+  // user, system, rule or support (an open set).
+  string type = 1;
+  string id = 2;
+}
+
+message Event {
+  // Deterministic: derived from what the event describes, never random.
+  string id = 1;
+  // "name.vN" from the event catalog.
+  string type = 2;
+  // The ordering key, built as the type's key kind says.
+  string key = 3;
+  string tenant = 4;
+  Actor actor = 5;
+  // Semver of the payload schema.
+  string schema_version = 6;
+  google.protobuf.Timestamp published_at = 7;
+  string correlation_id = 8;
+  string causation_id = 9;
+  oneof body {
+    // The event's Protobuf message, serialized. IDs and references only, never personal data.
+    bytes payload = 10;
+    // A claim-check reference to stored data, for anything large.
+    string payload_ref = 11;
+  }
+}
+
+message PublishRequest {
+  repeated Event events = 1;
+}
+
+message PublishResponse {
+  // How many events were new to the bus; repeats of known IDs are accepted and not counted.
+  uint32 accepted = 1;
+}
+
+message FromMember {
+  oneof message {
+    Open open = 1;
+    Ack ack = 2;
+    Fail fail = 3;
+    Credit credit = 4;
+  }
+}
+
+// The first message on a stream: which group it reads, and how many unacked deliveries it accepts.
+message Open {
+  string group = 1;
+  uint32 credits = 2;
+}
+
+message Ack {
+  string lease = 1;
+}
+
+// A handler error: the event is delivered again with the next attempt, or dead-lettered.
+message Fail {
+  string lease = 1;
+  string error = 2;
+}
+
+// Grants more unacked deliveries.
+message Credit {
+  uint32 n = 1;
+}
+
+message ToMember {
+  oneof message {
+    Delivery delivery = 1;
+  }
+}
+
+message Delivery {
+  // Names this hand-over; acking or failing it needs the lease.
+  string lease = 1;
+  string group = 2;
+  uint32 attempt = 3;
+  Event event = 4;
+}

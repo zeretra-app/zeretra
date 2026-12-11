@@ -1,0 +1,10 @@
+[package]
+name = "zeretra-cost-basis-regimes"
+description = "Regime planners: per-event overrides of the neutral planners in core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Depends on core (and nothing else) once the first planner exists.
+[dependencies]

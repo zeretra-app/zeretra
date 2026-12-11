@@ -1,0 +1,14 @@
+[package]
+name = "zeretra-cost-basis-server"
+description = "The cost-basis service: consumes BookInputReady from the bus and publishes BookComputed."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cost-basis"
+path = "src/main.rs"
+
+[dependencies]
+zeretra-cost-basis-core.workspace = true
