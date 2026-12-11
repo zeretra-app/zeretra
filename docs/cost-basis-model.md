@@ -41,6 +41,7 @@ These decisions shape persisted data and external references, so they're cheap n
 | D14 | **Events carry IDs and references, not personal data.** Personal data reaches the bus only by claim-check reference, or encrypted with the user's key. The bus log and dead letters then never hold readable personal data. |
 | D15 | **Each fact's hash is stored separately from its content.** Hash chains are built from the stored hashes, so a fact's content can be wiped (if a formal legal request ever requires it) without breaking verification of every other fact. Nothing beyond this is built for redaction. |
 | D16 | **Every storage location has a limited retention period:** backups, old object versions, the bus log, logs, metrics. **No storage keeps data indefinitely.** Logs never contain payloads. |
+| D17 | **No place for wallet spending secrets.** The fact model and every other schema have no type that could hold a seed phrase or private key, and credentials of any kind are never facts. Facts describe what happened, never how to act on an account. See [`architecture.md`](architecture.md) §9. |
 
 ### 2.2 Rules that keep everything else cheap
 

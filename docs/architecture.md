@@ -184,7 +184,82 @@ Services that work together always share something. The rule is that **the only 
 | **Deployment** | contracts change additively; consumers ignore unknown fields; producers keep the previous version during a transition. Every service deploys independently |
 | **Knowledge** | events ("this happened") by default. A command ("you, do this") needs a stated reason |
 
-## 9. Repository layout
+## 9. Secrets
+
+### 9.1 What counts as a secret
+
+| Secret | Held by | Risk if leaked |
+|---|---|---|
+| **Exchange API credentials:** key, secret and, for some exchanges (OKX, KuCoin, Bitget, Coinbase's exchange API, among others), an **API passphrase** chosen when the key was created and sent with every signed request | ingest | **critical:** reads the account; with the wrong permissions, can trade or withdraw |
+| OAuth tokens, for exchanges that offer OAuth | ingest | the same, within the granted scopes |
+| **Extended public keys (xpubs)** | ingest | can't spend, but reveal a wallet's whole history. Treated as secret |
+| Plain wallet addresses | ingest | not secret. Treated as personal data |
+| Per-user data keys, the master key | key store | unlock everything encrypted with them |
+| Service credentials: database passwords, bus member secrets, identity provider client secrets, oracle provider keys | each service | infrastructure compromise |
+
+**Never accepted, never stored:** seed phrases and private keys of self-custody (DEX) wallets. On-chain tracking needs only public information (addresses, xpubs).
+- No field anywhere asks for one, and the data model has no type that could hold one (`cost-basis-model.md` D17).
+- Any input that looks like one (12 or 24 BIP39 words, or a 64-character hex string where an address or xpub is expected) is rejected and discarded, never stored or logged, and the user is warned that the wallet may be compromised if they pasted it somewhere untrusted.
+
+### 9.2 Read-only keys
+
+Encryption limits who can read a credential. **Permissions limit what a stolen one can do,** which matters more.
+
+- **Where the exchange exposes a key's permissions,** they're checked on connect and on every sync. **Withdrawal permission is refused. Trading permission is refused by default.** If permissions change later, syncing stops and the user is asked to fix the key.
+- **Where it doesn't,** the connect flow shows a strong warning ("create a read-only key; we can't verify this one"), and the connection keeps showing it.
+- **IP allowlisting is recommended** where the exchange supports it, listing ingest's outbound addresses.
+
+### 9.3 Storage: envelope encryption
+
+```
+credential ──encrypted with──▶ per-connection key ──wrapped by──▶ master key
+ (ingest storage)               (ingest storage, wrapped)          (never leaves the key management service)
+```
+
+- **One key per connection.** Disconnecting destroys it, so backup copies of the credential become unreadable immediately. It's separate from the per-user data key (`cost-basis-model.md` D13), which has a different purpose, so either can be rotated or destroyed without touching the other.
+- **The master key never leaves the key management service.** A database dump or backup alone is useless.
+- **Ciphertext records its key version,** so keys can be rotated.
+- **Key management sits behind a small interface:** generate a data key, wrap, unwrap, rewrap, destroy. Drivers for cloud KMS and Vault. A **local driver** exists for tests and development only, and a service refuses to start with it in a production configuration.
+
+### 9.4 Where credentials may go
+
+- **Only ingest holds them.** Never in events, claim-check bundles, logs, error messages, traces or metrics. Errors from exchange client libraries are sanitized, since some include request signatures or headers.
+- **The public API is write-only for secrets.** After submitting, users see only metadata: exchange, label, the key's last 4 characters, detected permissions, created date, last successful sync.
+- **Decryption happens only while a sync runs,** in memory, and the plain value is dropped afterwards. Garbage-collected languages can't guarantee memory is wiped, so this is best effort. The real protection is the narrow window plus read-only keys.
+- **Every decryption is audited:** which connection, which job, when. Never the value.
+
+### 9.5 Roles inside ingest
+
+ingest does two kinds of work with very different risk: **handling untrusted input** (the public API, CSV uploads, parsing exchange exports), which is where parsing bugs come from, and **using credentials** to talk to exchanges. They run as separate roles, so a parsing bug can't reach credentials.
+
+| Role | Does | Credentials | Network |
+|---|---|---|---|
+| **api** | public API: connect, list connections, upload, proposals | can **encrypt** new ones, can't decrypt; its database role can insert credentials but not read them | inbound through the gateway |
+| **importer** | parses uploads and exports into proposed facts | **no access** | none beyond the bus and its storage |
+| **connector** | syncs from exchanges | the **only** role with decrypt permission in the key management service, and read access to credentials | **outbound only** to exchange domains, the key management service and the bus. No public inbound traffic. Parses no user uploads |
+
+- **They're roles of one service,** not separate services: same folder, code and contracts, started with different permissions (like flagwise's api/worker halves). They share ingest's storage, isolated by **database roles**.
+- **Why not a separate connector service:** it would need to receive credentials from ingest, either over the bus (where credentials must never go) or through shared storage (which breaks no-coupling). The isolation that matters comes from permissions, not service boundaries.
+- **In monolith mode** (local development) the roles can share one process, losing the isolation. **Production runs them as separate processes,** and ingest refuses to start in a production configuration with the connector combined with another role.
+
+### 9.6 Lifecycle
+
+| Event | What happens |
+|---|---|
+| master key rotation | every connection key is rewrapped with the new master key, without touching credentials |
+| the user replaces an exchange key | reconnect: new credential and connection key; the old ones are destroyed |
+| **disconnect** | credential deleted and connection key destroyed, immediately |
+| account deletion requested | the same as disconnect, for every connection, at the start of the grace period (`cost-basis-model.md` §2.3) |
+| the exchange rejects the key (revoked, expired) | the connection is marked broken, syncing stops, and the user is asked to reconnect. No retry loop against the exchange |
+| suspected compromise | an operator can destroy every connection key at once: all stored credentials become unreadable, and users are asked to reconnect |
+
+### 9.7 Service credentials
+
+- **No secrets in the repository.** `.env` is for local development only, and an example file lists names without values.
+- **Deployed environments get them from a secret manager,** injected at startup, and short-lived where possible (e.g. database credentials issued per instance).
+- **Bus member secrets come from the join flow** (a one-time token exchanged for a secret), so they're rotated by joining again.
+
+## 10. Repository layout
 
 ```
 zeretra/
@@ -221,7 +296,7 @@ zeretra/
 - **Folders aren't deployments.** Several services can run in one process at first, as long as they keep separate folders, storage and contracts.
 - **Folders are created when work on them starts,** not in advance.
 
-## 10. Enforcement (planned)
+## 11. Enforcement (planned)
 
 Rules nobody checks erode. Following flagwise:
 - **An import-boundary lint:** no service imports another; `contracts/` and `sdk/` never import services.
@@ -229,7 +304,7 @@ Rules nobody checks erode. Following flagwise:
 - **Each service boots alone** on its own storage, in a test.
 - **A topology test suite** proving that every service can be detached and run as its own process.
 
-## 11. Decisions log
+## 12. Decisions log
 
 | # | Decision | Why | Rejected alternatives |
 |---|---|---|---|
@@ -247,11 +322,16 @@ Rules nobody checks erode. Following flagwise:
 | 12 | gRPC for the member protocol: unary join and publish, a bidirectional delivery stream per group, explicit credits | acks travel on the open stream (no extra round trips); built-in flow control; excellent libraries in Go and Rust; generated types | SSE + HTTP, as in flagwise (simpler and debuggable with curl, but one request per ack); everything on one stream (rebuilds request/response inside it) |
 | 13 | Protobuf for event payloads | one schema language on the bus; proto3 open enums fit the open-enum rule | JSON payloads inside Protobuf bytes (two schema languages) |
 | 14 | A `Bus` interface with an in-process and a gRPC adapter, held to one conformance suite | monolith and detached modes without changing service code; the in-process adapter still goes through the hub | services calling the hub directly; an in-process path that bypasses hub validation or shares its database |
+| 15 | Never accept or store seed phrases or private keys | tracking needs only public information; holding them would make zeretra a custody target | accepting them "for convenience" |
+| 16 | Read-only exchange keys: withdrawal refused, trading refused by default, where permissions can be checked; a strong warning where they can't | limits what a stolen key can do, which matters more than who can read it | accepting any key; refusing exchanges whose permissions can't be checked |
+| 17 | Envelope encryption with one key per connection, behind a key management interface | a dump or backup alone is useless; disconnecting makes backup copies unreadable at once; the provider can be swapped | encrypting with one application key; a file-based master key in production |
+| 18 | Roles inside ingest (api, importer, connector) with separate permissions | a parsing bug can't reach credentials; only the connector can decrypt, and its egress is restricted | one process with every permission; a separate connector service (credentials would have to cross a service boundary) |
 
-## 12. Open and deferred
+## 13. Open and deferred
 
 1. **Deferred:** the hub's internals and backbone (Postgres first, likely).
 2. **Open:** who owns pushing updates to clients (`ledger` or a notifier).
 3. **Open:** whether an `identity` service is needed at all.
 4. **Open:** generating one public API spec per release from the services' `api/` folders.
-5. **Open (from the flagwise comparison):** each service's internal layout; shared primitives such as an injected clock; secrets and the storage of users' exchange API credentials; tenant isolation (row-level security, separate database roles); timers; health and readiness checks; test suites for the services.
+5. **Open:** how self-custody (DEX) wallets are tracked: which chains, xpubs vs. address lists, how on-chain activity becomes facts.
+6. **Open (from the flagwise comparison):** each service's internal layout; shared primitives such as an injected clock; tenant isolation (row-level security, separate database roles); timers; health and readiness checks; test suites for the services.
