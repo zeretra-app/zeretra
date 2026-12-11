@@ -42,6 +42,7 @@ These decisions shape persisted data and external references, so they're cheap n
 | D15 | **Each fact's hash is stored separately from its content.** Hash chains are built from the stored hashes, so a fact's content can be wiped (if a formal legal request ever requires it) without breaking verification of every other fact. Nothing beyond this is built for redaction. |
 | D16 | **Every storage location has a limited retention period:** backups, old object versions, the bus log, logs, metrics. **No storage keeps data indefinitely.** Logs never contain payloads. |
 | D17 | **No place for wallet spending secrets.** The fact model and every other schema have no type that could hold a seed phrase or private key, and credentials of any kind are never facts. Facts describe what happened, never how to act on an account. See [`architecture.md`](architecture.md) §9. |
+| D18 | **Crypto agility.** (1) **Every stored hash names its algorithm and canonical-encoding version** (e.g. `sha256:c1:…`), so old and new hashes verify side by side. (2) **Hash-derived IDs carry their derivation version,** so a new scheme deliberately produces new IDs while old ones stay valid and deduplication never silently breaks. (3) **A hash chain may switch algorithm at a marked step,** with no rehashing of history. (4) **Symmetric encryption uses 256-bit keys** (AES-256 class), which also holds against quantum attacks. (5) **Every wrapped key records its algorithm and master-key version.** (6) **Durable signatures, if ever added** (on closes or exports, say), name their algorithm. Public-key cryptography appears only in short-lived uses (tokens, TLS), which migrate without touching stored data. |
 
 ### 2.2 Rules that keep everything else cheap
 
@@ -147,6 +148,7 @@ The ordering rule is part of the engine version. A change to it is a versioned c
 
 - **A scope is `(account or wallet, asset)`.** Each scope has its own open nodes and, under AVG, its own pool.
 - **Every currency and asset has lots, including the reporting currency.** The reporting currency's gain is always exactly zero (basis = quantity), so the engine needs no special case for it. Any non-zero gain on it is a bug.
+- **Spending the reporting currency appears in the output** like spending any other asset: buying with USD (when USD is the reporting currency) produces a USD realization with proceeds = basis and a gain of exactly 0. The output isn't filtered, so it stays uniform, and the zero is visible and checkable.
 - **Account kinds** (`spot`, `margin`, `futures`) decide what's allowed. Going negative in a `spot` scope is never a short. Shorts and liabilities exist only in `margin` scopes.
 - **Account groups** tie related accounts together for reconciliation and display.
 - **Unified exchange accounts** (one balance covering spot, margin and futures) don't reach the engine. The ingestion adapter splits them into virtual per-kind accounts, with synthetic linked transfers and a `group`. A known assumption: deciding which virtual account a shared balance belongs to is a convention. It's exact in total, but arbitrary in its internal split.
@@ -175,7 +177,7 @@ The ordering rule is part of the engine version. A change to it is a versioned c
 
 ### 7.3 Identity and lineage
 
-- **A remainder's ID is `origin@event`**, where *event* is the spending event (sale, transfer, fee, reorganization). Deterministic: no random UUIDs, no counters.
+- **A remainder's ID is `origin@event`**, where *event* is the spending event (sale, transfer, fee, reorganization). Deterministic: no random UUIDs, no counters. For example, `f2@f3` is what's left of the lot from fact `f2` after fact `f3` took part of it. A lot spent again keeps the origin and changes the event: `f2@f5`. **A node ID is stored as the pair `{origin, event}`;** `origin@event` is only its display form. Fact IDs are opaque (D1) and may themselves contain `@`, so the string form is never parsed.
 - **`parent`** is stored on the derived node for cheap traversal. It's also derivable, and a validator checks the two agree.
 - **Origin is preserved** through transfers, reorganizations and carry-over exchanges, so Spec ID and holding periods survive moves.
 - IDs stay stable whenever the underlying relationship is unchanged, so two versions of the graph can be diffed meaningfully.
@@ -232,7 +234,7 @@ For AVG → lot-based:
 | `Exchange` (wrap / migrate) | nodes of the give asset | get-asset nodes **carrying** basis, date and origin | no (carry-over) |
 | linked transfer | source nodes | destination nodes carrying basis, date and origin | no |
 | dangling `TransferOut` | nodes → external sink | — | no (diagnostic: left tracking) |
-| dangling `TransferIn` | — | an intake with **unknown** basis, unless declared | — |
+| dangling `TransferIn` | — | an intake with **unknown** basis, unless declared. **Reporting currency:** basis = quantity, so the basis is known and **no diagnostic** is raised | — |
 | `Fee` | nodes | — | planner decision |
 | `Income` | — | an intake at fair value (core book) | income recognized |
 | `Expense`, `Slash` | nodes | — | planner decision |
@@ -271,7 +273,7 @@ The engine finds problems and explains them. The data layer and UI decide how to
 | `pending_selection` (Spec ID) | error | **blocks** the scope from the disposal onward, and any scope it feeds through transfers |
 | `invalid_selection` | error | **blocks**, the same way |
 | `shortfall` (spend > open qty) | error; **warning** for the reporting currency | a shortfall node with unknown basis. The realization is partially computed; later results are provisional |
-| `unknown_basis` (dangling in, missing basis fraction, `Adjustment`) | error | non-blocking. Every realization touching it is incomplete |
+| `unknown_basis` (dangling in, missing basis fraction, `Adjustment`) | error | non-blocking. Every realization touching it is incomplete. **Never raised for the reporting currency,** whose basis is always its quantity |
 | `missing_price` | error, in books that need the value | non-blocking. The affected value is unknown |
 | `left_tracking` (dangling out) | warning | the nodes went to the external sink |
 | `unexplained_balance_change` / `conflicting_snapshots` | warning | reconciliation (§12) |
@@ -417,6 +419,8 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
 | 23 | Deletion is all or nothing; disconnecting stops syncing and deletes credentials | simple for users to understand and to build; credentials are pure risk once syncing stops | deleting data per account; keeping credentials after a disconnect |
 | 24 | A grace period with the account frozen; restoring needs a manual reconnect | protects against accidents and compromised accounts; nothing changes while the user decides | immediate deletion only; syncing during the grace period |
 | 25 | Partition by tenant, with the user ID separate | sharing, households, accountants and support grants later become additive (grants), with no data migration | partitioning by the logged-in user's ID |
+| 26 | Crypto agility: algorithm-tagged hashes, versioned ID derivation, 256-bit symmetric keys (D18) | changing a hash or the canonical encoding later must not break closes, chains or deduplication; quantum attacks only halve symmetric strength, and nothing stored depends on public-key cryptography | bare hash values (a change means rehashing everything, and frozen closes can't be re-verified); AES-128 |
+| 27 | Node IDs stored as `{origin, event}`, displayed as `origin@event` | fact IDs are opaque and may contain `@` | storing and parsing the `origin@event` string |
 
 ## 20. Open questions
 

@@ -220,6 +220,7 @@ credential ──encrypted with──▶ per-connection key ──wrapped by─�
 - **One key per connection.** Disconnecting destroys it, so backup copies of the credential become unreadable immediately. It's separate from the per-tenant data key (`cost-basis-model.md` D13), which has a different purpose, so either can be rotated or destroyed without touching the other.
 - **The master key never leaves the key management service.** A database dump or backup alone is useless.
 - **Ciphertext records its key version,** so keys can be rotated.
+- **Keys are 256-bit symmetric** (AES-256 class), and **every wrapped key records its algorithm and master-key version**, so rotation and any future algorithm change are rewraps, not migrations (`cost-basis-model.md` D18).
 - **Key management sits behind a small interface:** generate a data key, wrap, unwrap, rewrap, destroy. Drivers for cloud KMS and Vault. A **local driver** exists for tests and development only, and a service refuses to start with it in a production configuration.
 
 ### 9.4 Where credentials may go
@@ -259,6 +260,12 @@ ingest does two kinds of work with very different risk: **handling untrusted inp
 - **No secrets in the repository.** `.env` is for local development only, and an example file lists names without values.
 - **Deployed environments get them from a secret manager,** injected at startup, and short-lived where possible (e.g. database credentials issued per instance).
 - **Bus member secrets come from the join flow** (a one-time token exchanged for a secret), so they're rotated by joining again.
+
+### 9.8 Transport and tokens: ready for post-quantum
+
+- **The real quantum risk is "harvest now, decrypt later":** traffic recorded today and decrypted years from now. Stored data is covered by symmetric encryption (§9.3); traffic is covered by TLS.
+- **TLS uses the library defaults,** which in current Go and rustls include **hybrid post-quantum key exchange** (X25519 + ML-KEM). Configurations never pin older protocol versions or key-exchange groups. Outbound connections to exchanges depend on what each exchange supports.
+- **The allowed token signature algorithms come from configuration,** not code, checked against the identity provider's published keys. A move to post-quantum signatures is then the provider's change plus a configuration change.
 
 ## 10. Tenant isolation
 
@@ -391,6 +398,7 @@ Rules nobody checks erode. Following flagwise:
 | 20 | Storage-level isolation as a stated requirement, with Postgres row-level security as the reference | consistent with services choosing their own internals, while forbidding application-only filtering | requiring Postgres everywhere; application filters alone |
 | 21 | Grants owned by one service, published as events, kept locally by each service | revokes take effect within the bus delay, with no synchronous call | grants in tokens (revoke only at expiry); asking an access service per request |
 | 22 | Support access: metadata always, data only with a low-friction user grant, two-person emergency access | a compromised or curious staff account can't browse anyone's finances, at the cost of one click in rare cases | standing access to financial data |
+| 23 | TLS with library defaults (hybrid post-quantum key exchange); token algorithms from configuration | covers "harvest now, decrypt later" at no cost; a post-quantum migration is configuration, not code | pinning protocol versions or algorithms in code |
 
 ## 14. Open and deferred
 
