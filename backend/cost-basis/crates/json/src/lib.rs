@@ -1,0 +1,437 @@
+//! The engine's JSON boundary: c1 facts in (`contract/facts/`), results out.
+//!
+//! Parsing is strict, like the engine (spec §3.3): only strings, objects and arrays; no unknown
+//! fields; an unknown kind or version is `Unsupported`, never skipped. The schemas stay the
+//! reference: the contract's valid and invalid fixtures hold this parser to them.
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use zeretra_cost_basis_core as core;
+use zeretra_cost_basis_core::{
+    AccountId, Amount, AssetId, Body, ComputeResult, Decimal, Diagnostic, Exchange, ExchangeKind,
+    Fact, FactId, Holding, Money, NodeId, Origin, Scope, Sequence, Severity, Timestamp, Transfer,
+};
+
+/// Why a fact was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FactError {
+    /// A kind or version this engine doesn't read: the whole input is `unsupported_input`.
+    Unsupported(String),
+    /// Not a valid fact.
+    Invalid(String),
+}
+
+impl std::fmt::Display for FactError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(kind) => write!(f, "unsupported fact kind {kind}"),
+            Self::Invalid(why) => write!(f, "invalid fact: {why}"),
+        }
+    }
+}
+
+/// The kind versions this engine reads.
+pub const KINDS: &[&str] = &[
+    "exchange/1",
+    "transfer_in/1",
+    "transfer_out/1",
+    "transfer_link/1",
+];
+
+/// Parses one fact from its c1 JSON text.
+pub fn parse_fact_str(text: &str) -> Result<Fact, FactError> {
+    let value: Value = serde_json::from_str(text).map_err(|e| FactError::Invalid(e.to_string()))?;
+    parse_fact(&value)
+}
+
+/// Parses one fact from a JSON value.
+pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
+    only_c1_types(value, "")?;
+    let kind = value
+        .get("schema_version")
+        .and_then(Value::as_str)
+        .ok_or_else(|| FactError::Invalid("no schema_version".into()))?;
+    let invalid = |e: serde_json::Error| FactError::Invalid(e.to_string());
+    match kind {
+        "exchange/1" => serde_json::from_value::<ExchangeV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "transfer_in/1" | "transfer_out/1" => {
+            let t: TransferV1 = serde_json::from_value(value.clone()).map_err(invalid)?;
+            t.into_fact(kind == "transfer_in/1")
+        }
+        "transfer_link/1" => serde_json::from_value::<TransferLinkV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        other => Err(FactError::Unsupported(other.to_owned())),
+    }
+}
+
+/// c1 has no numbers, booleans or null (§3.1).
+fn only_c1_types(value: &Value, path: &str) -> Result<(), FactError> {
+    match value {
+        Value::String(_) => Ok(()),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, v)| only_c1_types(v, &format!("{path}/{i}"))),
+        Value::Object(map) => map
+            .iter()
+            .try_for_each(|(k, v)| only_c1_types(v, &format!("{path}/{k}"))),
+        other => Err(FactError::Invalid(format!(
+            "{path}: {other} isn't a string, object or array"
+        ))),
+    }
+}
+
+fn bounded(field: &str, text: &str, max: usize) -> Result<(), FactError> {
+    if text.is_empty() || text.chars().count() > max {
+        Err(FactError::Invalid(format!(
+            "{field} must have 1 to {max} characters"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+fn fact_id(field: &str, text: String) -> Result<FactId, FactError> {
+    bounded(field, &text, 512)?;
+    FactId::new(text).map_err(FactError::Invalid)
+}
+
+fn account(text: String) -> Result<AccountId, FactError> {
+    bounded("account", &text, 256)?;
+    AccountId::new(text).map_err(FactError::Invalid)
+}
+
+fn asset(text: String) -> Result<AssetId, FactError> {
+    bounded("asset", &text, 256)?;
+    AssetId::new(text).map_err(FactError::Invalid)
+}
+
+fn decimal(text: &str) -> Result<Decimal, FactError> {
+    bounded("qty", text, 100)?;
+    Decimal::parse(text).map_err(FactError::Invalid)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Common {
+    #[allow(dead_code)]
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+}
+
+impl Common {
+    fn into_fact(self, body: Body) -> Result<Fact, FactError> {
+        bounded("source", &self.source, 256)?;
+        let source_sequence = match self.source_sequence {
+            Some(s) => {
+                bounded("source_sequence", &s, 40)?;
+                Some(Sequence::parse(&s).map_err(FactError::Invalid)?)
+            }
+            None => None,
+        };
+        Ok(Fact {
+            id: fact_id("id", self.id)?,
+            occurred_at: Timestamp::parse(&self.occurred_at).map_err(FactError::Invalid)?,
+            source: self.source,
+            source_sequence,
+            body,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AmountV1 {
+    asset: String,
+    qty: String,
+}
+
+impl AmountV1 {
+    fn parse(self) -> Result<Amount, FactError> {
+        Ok(Amount {
+            asset: asset(self.asset)?,
+            qty: decimal(&self.qty)?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExchangeV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: String,
+    give: AmountV1,
+    get: AmountV1,
+    fee: Option<AmountV1>,
+    valuation: Option<AmountV1>,
+    kind: String,
+}
+
+impl ExchangeV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let kind = match self.kind.as_str() {
+            "trade" => ExchangeKind::Trade,
+            "wrap" => ExchangeKind::Wrap,
+            "migrate" => ExchangeKind::Migrate,
+            other => {
+                return Err(FactError::Invalid(format!(
+                    "unknown exchange kind {other:?}"
+                )));
+            }
+        };
+        let body = Body::Exchange(Exchange {
+            account: account(self.account)?,
+            give: self.give.parse()?,
+            get: self.get.parse()?,
+            fee: self.fee.map(AmountV1::parse).transpose()?,
+            valuation: self.valuation.map(AmountV1::parse).transpose()?,
+            kind,
+        });
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TransferV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: String,
+    asset: String,
+    qty: String,
+}
+
+impl TransferV1 {
+    fn into_fact(self, arriving: bool) -> Result<Fact, FactError> {
+        let t = Transfer {
+            account: account(self.account)?,
+            asset: asset(self.asset)?,
+            qty: decimal(&self.qty)?,
+        };
+        let body = if arriving {
+            Body::TransferIn(t)
+        } else {
+            Body::TransferOut(t)
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TransferLinkV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    out: String,
+    #[serde(rename = "in")]
+    into: String,
+}
+
+impl TransferLinkV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::TransferLink {
+            out: fact_id("out", self.out)?,
+            into: fact_id("in", self.into)?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: None,
+        }
+        .into_fact(body)
+    }
+}
+
+/// Parses a method's name: `fifo`, `lifo`, `hifo` or `avg`.
+pub fn method(name: &str) -> Option<core::Method> {
+    Some(match name {
+        "fifo" => core::Method::Fifo,
+        "lifo" => core::Method::Lifo,
+        "hifo" => core::Method::Hifo,
+        "avg" => core::Method::Avg,
+        _ => return None,
+    })
+}
+
+/// Renders a result as JSON: `realizations`, `open` and `diagnostics` (the format is described in
+/// `contract/vectors/README.md`). Quantities are written at their asset's scale, money at the
+/// reporting currency's; an exact value is added beside a rounded one only when they differ.
+pub fn render(
+    result: &ComputeResult,
+    assets: &BTreeMap<AssetId, u32>,
+    reporting_currency: &AssetId,
+) -> Value {
+    let r = Renderer {
+        assets,
+        money_scale: assets[reporting_currency],
+    };
+    json!({
+        "realizations": result.realizations.iter().map(|x| {
+            let mut out = Map::new();
+            out.insert("event".into(), x.event.as_str().into());
+            out.insert("scope".into(), scope(&x.scope));
+            out.insert("qty".into(), r.qty(&x.scope.asset, &x.qty).into());
+            r.money(&mut out, "proceeds", x.proceeds.as_ref());
+            r.money(&mut out, "basis", x.basis.as_ref());
+            if let Some(gain) = &x.gain {
+                out.insert("gain".into(), units(gain, r.money_scale).into());
+            }
+            out.insert("edges".into(), x.edges.iter().map(|e| {
+                let mut edge = Map::new();
+                holding(&mut edge, &e.from);
+                edge.insert("qty".into(), r.qty(&x.scope.asset, &e.qty).into());
+                r.money(&mut edge, "cost", e.cost.as_ref());
+                Value::Object(edge)
+            }).collect());
+            if x.incomplete {
+                out.insert("flags".into(), json!(["incomplete"]));
+            }
+            Value::Object(out)
+        }).collect::<Vec<_>>(),
+        "open": result.open.iter().map(|o| {
+            let mut out = Map::new();
+            holding(&mut out, &o.holding);
+            out.insert("scope".into(), scope(&o.scope));
+            out.insert("qty".into(), r.qty(&o.scope.asset, &o.qty).into());
+            r.money(&mut out, "cost", o.cost.as_ref());
+            if let Some(at) = &o.acquired_at {
+                out.insert("acquired_at".into(), at.as_str().into());
+            }
+            Value::Object(out)
+        }).collect::<Vec<_>>(),
+        "diagnostics": result.diagnostics.iter().map(|d| diagnostic(&r, d)).collect::<Vec<_>>(),
+    })
+}
+
+struct Renderer<'a> {
+    assets: &'a BTreeMap<AssetId, u32>,
+    money_scale: u32,
+}
+
+impl Renderer<'_> {
+    fn qty(&self, asset: &AssetId, qty: &core::BigInt) -> String {
+        units(qty, self.assets[asset])
+    }
+
+    /// Writes `name` (rounded) and, when it differs, `name_exact`. Nothing when unknown.
+    fn money(&self, out: &mut Map<String, Value>, name: &str, money: Option<&Money>) {
+        let Some(m) = money else { return };
+        out.insert(name.into(), units(&m.rounded, self.money_scale).into());
+        let rounded = core::BigRational::new(m.rounded.clone(), core::pow10(self.money_scale));
+        if m.exact != rounded {
+            out.insert(format!("{name}_exact"), exact(m).into());
+        }
+    }
+}
+
+/// Base units (or minor units) as a decimal with exactly `scale` decimals.
+fn units(value: &core::BigInt, scale: u32) -> String {
+    let negative = value.sign() == core::Sign::Minus;
+    let digits = value.magnitude().to_string();
+    let scale = scale as usize;
+    let padded = format!("{digits:0>width$}", width = scale + 1);
+    let (int, frac) = padded.split_at(padded.len() - scale);
+    let sign = if negative { "-" } else { "" };
+    if scale == 0 {
+        format!("{sign}{int}")
+    } else {
+        format!("{sign}{int}.{frac}")
+    }
+}
+
+/// An exact value: a decimal with as many digits as it needs if it terminates, otherwise a
+/// reduced fraction `n/d`.
+fn exact(m: &Money) -> String {
+    let (numer, denom) = (m.exact.numer(), m.exact.denom());
+    let mut d = denom.clone();
+    let (mut twos, mut fives) = (0u32, 0u32);
+    let two = core::BigInt::from(2);
+    let five = core::BigInt::from(5);
+    while (&d % &two) == core::BigInt::from(0) {
+        d /= &two;
+        twos += 1;
+    }
+    while (&d % &five) == core::BigInt::from(0) {
+        d /= &five;
+        fives += 1;
+    }
+    if d != core::BigInt::from(1) {
+        return format!("{numer}/{denom}");
+    }
+    let places = twos.max(fives);
+    let scaled = numer * core::pow10(places) / denom;
+    units(&scaled, places)
+}
+
+fn scope(s: &Scope) -> Value {
+    json!({ "account": s.account.as_str(), "asset": s.asset.as_str() })
+}
+
+fn node(id: &NodeId) -> Value {
+    let mut out = Map::new();
+    match &id.origin {
+        Origin::Fact(f) => out.insert("origin".into(), f.as_str().into()),
+        Origin::Shortfall(f) => out.insert("shortfall".into(), f.as_str().into()),
+    };
+    if let Some(e) = &id.event {
+        out.insert("event".into(), e.as_str().into());
+    }
+    Value::Object(out)
+}
+
+fn holding(out: &mut Map<String, Value>, h: &Holding) {
+    match h {
+        Holding::Node(id) => out.insert("node".into(), node(id)),
+        Holding::Pool(state) => out.insert("pool".into(), state.as_str().into()),
+    };
+}
+
+fn diagnostic(r: &Renderer<'_>, d: &Diagnostic) -> Value {
+    let mut out = Map::new();
+    out.insert("kind".into(), d.kind.as_str().into());
+    let severity = match d.severity {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+    };
+    out.insert("severity".into(), severity.into());
+    out.insert("at".into(), d.at.as_str().into());
+    if let Some(s) = &d.scope {
+        out.insert("scope".into(), scope(s));
+        if let Some(q) = &d.qty {
+            out.insert("qty".into(), r.qty(&s.asset, q).into());
+        }
+    }
+    Value::Object(out)
+}

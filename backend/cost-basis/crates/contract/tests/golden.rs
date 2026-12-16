@@ -1,8 +1,12 @@
-//! The golden vectors: today it checks that every case is well formed; comparing the engine's output
-//! with `expected` waits for the engine. That every vector's facts are valid is checked in facts.rs.
+//! The golden vectors (spec R4): every case is well formed, and the engine's output equals its
+//! `expected` exactly. That every vector's facts are valid is checked in facts.rs.
 
+use serde_json::json;
+use std::collections::BTreeMap;
 use std::path::Path;
 use zeretra_cost_basis_contract::{VECTORS_DIR, json_files, load_case};
+use zeretra_cost_basis_core::{AssetId, Book, ComputeRequest, compute};
+use zeretra_cost_basis_json::{method, parse_fact, render};
 
 #[test]
 fn every_vector_is_well_formed() {
@@ -33,8 +37,62 @@ fn every_vector_is_well_formed() {
     );
 }
 
+/// Every vector, run through the engine: the rendered result must equal `expected` exactly.
 #[test]
-#[ignore = "the engine isn't implemented yet"]
 fn engine_matches_every_vector() {
-    unimplemented!("run each case through zeretra_cost_basis_core and compare with expected");
+    let files = json_files(Path::new(VECTORS_DIR)).expect("contract/vectors is readable");
+    let mut failures = Vec::new();
+    for file in &files {
+        let case = load_case(file).expect("vectors are well formed");
+        if let Err(why) = run(&case) {
+            failures.push(format!("{}: {why}", file.display()));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
+    let assets: BTreeMap<AssetId, u32> = case
+        .assets
+        .iter()
+        .map(|a| (AssetId::new(a.id.clone()).expect("an asset ID"), a.scale))
+        .collect();
+    let facts = case
+        .facts
+        .iter()
+        .map(parse_fact)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let reporting_currency =
+        AssetId::new(case.book.reporting_currency.clone()).expect("an asset ID");
+    let request = ComputeRequest {
+        book: Book {
+            method: method(&case.book.method).ok_or("unknown method")?,
+            reporting_currency: reporting_currency.clone(),
+            regime: case.book.regime.clone(),
+        },
+        assets: assets.clone(),
+        facts,
+    };
+    let result = compute(&request).map_err(|e| format!("input refused: {e:?}"))?;
+    let actual = render(&result, &assets, &reporting_currency);
+    let expected = json!({
+        "realizations": case.expected.realizations,
+        "open": case.expected.open,
+        "diagnostics": case.expected.diagnostics,
+    });
+    if actual == expected {
+        return Ok(());
+    }
+    let mut diff = String::new();
+    for key in ["realizations", "open", "diagnostics"] {
+        if actual[key] != expected[key] {
+            diff += &format!(
+                "{key}:\n  expected {}\n  actual   {}\n",
+                serde_json::to_string_pretty(&expected[key]).unwrap(),
+                serde_json::to_string_pretty(&actual[key]).unwrap()
+            );
+        }
+    }
+    Err(diff)
 }

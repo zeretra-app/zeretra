@@ -1,0 +1,570 @@
+//! The neutral planners (spec §9, §10) and the matchers (§8). Each reads the state and returns a
+//! plan; nothing here changes the state.
+//!
+//! Neutral rules this slice settles (each in the spec's decisions log):
+//! - A fee is spent like any holding and doesn't realize. Its cost goes into the basis of what the
+//!   fill acquires; when nothing non-reporting is acquired, it reduces the proceeds instead; when
+//!   neither exists, it leaves tracking as an expense. A fee in the get asset is taken from what
+//!   arrives.
+//! - A wrap or migration into the reporting currency is a trade: a reporting-currency node's cost
+//!   is always its quantity, so basis can't be carried into it.
+//! - A linked transfer that arrives with less than left carries all the basis (the difference was
+//!   a fee), split across the arriving quantity; in the reporting currency the difference leaves
+//!   tracking. One that arrives with more brings the excess as an intake of unknown basis.
+
+use crate::fact::{Amount, AssetId, Body, Exchange, ExchangeKind, Fact, FactId, Transfer};
+use crate::model::{Diagnostic, DiagnosticKind, Method, NodeId, Origin, Scope, Severity};
+use crate::number::{apportion, to_units, units_value};
+use crate::order::Links;
+use crate::plan::{
+    Create, Holdings, Plan, Realize, Route, Slice, Source, Spend, State, Transit, TransitOut,
+};
+use num_bigint::BigInt;
+use num_rational::BigRational;
+use num_traits::{Signed, Zero};
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+pub(crate) struct Ctx<'a> {
+    pub facts: &'a BTreeMap<&'a FactId, &'a Fact>,
+    pub links: &'a Links,
+}
+
+/// One consumed part of a pick, in the order the matcher chose.
+struct Part {
+    source: Source,
+    qty: BigInt,
+    origin: Origin,
+    acquired_at: crate::fact::Timestamp,
+}
+
+pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
+    let mut plan = Plan::default();
+    match &fact.body {
+        Body::Exchange(x) => exchange(state, fact, x, &mut plan),
+        Body::TransferOut(t) => transfer_out(state, ctx, fact, t, &mut plan),
+        Body::TransferIn(t) => transfer_in(state, ctx, fact, t, &mut plan),
+        Body::TransferLink { .. } => {
+            if let Some(problem) = ctx.links.problems.get(&fact.id) {
+                plan.diagnostics.push(problem.clone());
+            }
+        }
+    }
+    plan
+}
+
+fn units(state: &State, asset: &AssetId, qty: &crate::fact::Decimal) -> BigInt {
+    to_units(qty, state.scale(asset)).expect("quantities are validated before the fold")
+}
+
+fn amount_units(state: &State, amount: &Amount) -> BigInt {
+    units(state, &amount.asset, &amount.qty)
+}
+
+fn diagnostic(kind: DiagnosticKind, severity: Severity, fact: &Fact, scope: &Scope) -> Diagnostic {
+    Diagnostic {
+        kind,
+        severity,
+        at: fact.id.clone(),
+        scope: Some(scope.clone()),
+        qty: None,
+    }
+}
+
+/// The value of `qty` base units of the reporting currency.
+fn reporting_value(state: &State, qty: &BigInt) -> BigRational {
+    units_value(qty, state.scale(&state.reporting_currency))
+}
+
+/// What spending `qty` from `scope` consumes, by the book's method, or `None` if the scope is
+/// blocked. Quantity beyond what's open becomes a shortfall part, with a diagnostic.
+fn pick(
+    state: &State,
+    scope: &Scope,
+    qty: &BigInt,
+    fact: &Fact,
+    plan: &mut Plan,
+) -> Option<Vec<Part>> {
+    if state.blocked.contains(scope) || plan.block.contains(scope) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut left = qty.clone();
+    match state.holdings.get(scope) {
+        Some(Holdings::Lots(lots)) => {
+            let mut order: Vec<_> = lots.iter().collect();
+            match state.method {
+                Method::Fifo => order.sort_by(|a, b| a.fifo_key().cmp(&b.fifo_key())),
+                Method::Lifo => order.sort_by(|a, b| b.fifo_key().cmp(&a.fifo_key())),
+                Method::Hifo => {
+                    let open: BigInt = lots.iter().map(|l| &l.qty).sum();
+                    if qty < &open && lots.iter().any(|l| l.cost.is_none()) {
+                        // Which nodes HIFO takes depends on a cost nobody knows (§11).
+                        plan.block.push(scope.clone());
+                        plan.diagnostics.push(diagnostic(
+                            DiagnosticKind::HifoUnknownBasis,
+                            Severity::Error,
+                            fact,
+                            scope,
+                        ));
+                        return None;
+                    }
+                    let unit = |l: &crate::plan::Lot| {
+                        l.cost
+                            .as_ref()
+                            .map(|c| c / BigRational::from_integer(l.qty.clone()))
+                    };
+                    order.sort_by(|a, b| {
+                        (Reverse(unit(a)), a.fifo_key()).cmp(&(Reverse(unit(b)), b.fifo_key()))
+                    });
+                }
+                Method::Avg => unreachable!("AVG scopes hold a pool"),
+            }
+            for lot in order {
+                if left.is_zero() {
+                    break;
+                }
+                let take = (&left).min(&lot.qty).clone();
+                left -= &take;
+                parts.push(Part {
+                    source: Source::Node(lot.id.clone()),
+                    qty: take,
+                    origin: lot.id.origin.clone(),
+                    acquired_at: lot.acquired_at.clone(),
+                });
+            }
+        }
+        Some(Holdings::Pool(pool)) if pool.qty.is_positive() => {
+            let take = (&left).min(&pool.qty).clone();
+            left -= &take;
+            parts.push(Part {
+                source: Source::Pool,
+                qty: take,
+                origin: Origin::Fact(fact.id.clone()),
+                acquired_at: fact.occurred_at.clone(),
+            });
+        }
+        _ => {}
+    }
+    if left.is_positive() {
+        let severity = if state.is_reporting(scope) {
+            Severity::Warning
+        } else {
+            Severity::Error
+        };
+        let mut d = diagnostic(DiagnosticKind::Shortfall, severity, fact, scope);
+        d.qty = Some(left.clone());
+        plan.diagnostics.push(d);
+        parts.push(Part {
+            source: Source::Shortfall,
+            qty: left,
+            origin: Origin::Shortfall(fact.id.clone()),
+            acquired_at: fact.occurred_at.clone(),
+        });
+    }
+    Some(parts)
+}
+
+/// Lays `segments` (quantities with their routes, in order) over the picked parts: one spend per
+/// part, sliced where a segment ends. The segments must add up to the parts.
+fn route(scope: &Scope, parts: &[Part], segments: Vec<(BigInt, Route)>) -> Vec<Spend> {
+    let mut spends: Vec<Spend> = parts
+        .iter()
+        .map(|p| Spend {
+            scope: scope.clone(),
+            from: p.source.clone(),
+            slices: Vec::new(),
+        })
+        .collect();
+    let mut segments = segments.into_iter().filter(|(q, _)| q.is_positive());
+    let mut current = segments.next();
+    for (part, spend) in parts.iter().zip(&mut spends) {
+        let mut left = part.qty.clone();
+        while left.is_positive() {
+            let (seg_left, to) = current.as_mut().expect("segments cover the parts");
+            let take = (&left).min(&*seg_left).clone();
+            spend.slices.push(Slice {
+                qty: take.clone(),
+                to: to.clone(),
+            });
+            left -= &take;
+            *seg_left -= &take;
+            if seg_left.is_zero() {
+                current = segments.next();
+            }
+        }
+    }
+    assert!(current.is_none(), "segments exceed the parts");
+    spends
+}
+
+/// Groups the `Pending` slices by origin (one group under AVG), allocates `target` arriving units
+/// across the groups in proportion (or keeps the consumed quantities when `target` is `None`),
+/// and routes each group's slices with `to(group index)`. A group allocated nothing gives its
+/// cost to the group allocated the most. Returns the groups: origin, acquired_at, quantity.
+fn carry(
+    state: &State,
+    fact: &Fact,
+    parts: &[Part],
+    spends: &mut [Spend],
+    target: Option<&BigInt>,
+    to: impl Fn(usize) -> Route,
+) -> Vec<(Origin, crate::fact::Timestamp, BigInt)> {
+    let mut groups: BTreeMap<Origin, (crate::fact::Timestamp, BigInt)> = BTreeMap::new();
+    let key = |part: &Part| match state.method {
+        Method::Avg => (Origin::Fact(fact.id.clone()), fact.occurred_at.clone()),
+        _ => (part.origin.clone(), part.acquired_at.clone()),
+    };
+    for (part, spend) in parts.iter().zip(spends.iter()) {
+        let pending: BigInt = spend
+            .slices
+            .iter()
+            .filter(|s| s.to == Route::Pending)
+            .map(|s| &s.qty)
+            .sum();
+        if pending.is_positive() {
+            let (origin, at) = key(part);
+            let entry = groups
+                .entry(origin)
+                .or_insert_with(|| (at.clone(), BigInt::zero()));
+            entry.0 = entry.0.clone().min(at);
+            entry.1 += pending;
+        }
+    }
+    let weights: Vec<BigInt> = groups.values().map(|(_, q)| q.clone()).collect();
+    let alloc = match target {
+        Some(t) if !weights.is_empty() => apportion(t, &weights),
+        _ => weights,
+    };
+    let mut out = Vec::new();
+    let mut index: BTreeMap<&Origin, usize> = BTreeMap::new();
+    for ((origin, (at, _)), qty) in groups.iter().zip(&alloc) {
+        if qty.is_positive() {
+            index.insert(origin, out.len());
+            out.push((origin.clone(), at.clone(), qty.clone()));
+        }
+    }
+    let largest = (0..out.len()).min_by_key(|&i| (Reverse(&out[i].2), i));
+    for (part, spend) in parts.iter().zip(spends.iter_mut()) {
+        let (origin, _) = key(part);
+        for slice in spend.slices.iter_mut().filter(|s| s.to == Route::Pending) {
+            slice.to = match index.get(&origin).copied().or(largest) {
+                Some(i) => to(i),
+                None => Route::External,
+            };
+        }
+    }
+    out
+}
+
+fn exchange(state: &State, fact: &Fact, x: &Exchange, plan: &mut Plan) {
+    let rc = &state.reporting_currency;
+    let scope = |asset: &AssetId| Scope {
+        account: x.account.clone(),
+        asset: asset.clone(),
+    };
+    let give = scope(&x.give.asset);
+    let get = scope(&x.get.asset);
+    let give_qty = amount_units(state, &x.give);
+    let get_qty = amount_units(state, &x.get);
+    let fee = x
+        .fee
+        .as_ref()
+        .map(|f| (scope(&f.asset), amount_units(state, f)));
+    let fee_in_give = fee.as_ref().is_some_and(|(s, _)| s == &give);
+    let fee_in_get = !fee_in_give && fee.as_ref().is_some_and(|(s, _)| s == &get);
+    let mut get_net = get_qty.clone();
+    if fee_in_get {
+        get_net -= &fee.as_ref().expect("fee_in_get").1;
+    }
+    // A fee in the get asset larger than what arrives: the excess is spent from the scope.
+    let excess_fee = if get_net.is_negative() {
+        -std::mem::take(&mut get_net)
+    } else {
+        BigInt::zero()
+    };
+    let give_fee = match (&fee, fee_in_give) {
+        (Some((_, q)), true) => q.clone(),
+        _ => BigInt::zero(),
+    };
+    // Fees spent from a scope other than give: a third asset, or the excess in get.
+    let other_fee = match &fee {
+        Some((s, q)) if !fee_in_give && !fee_in_get => Some((s.clone(), q.clone())),
+        _ if excess_fee.is_positive() => Some((get.clone(), excess_fee)),
+        _ => None,
+    };
+    let get_blocked = state.blocked.contains(&get);
+
+    if x.kind == ExchangeKind::Trade || &x.get.asset == rc {
+        let value = if &x.give.asset == rc {
+            Some(reporting_value(state, &give_qty))
+        } else if &x.get.asset == rc {
+            Some(reporting_value(state, &get_qty))
+        } else if let Some(v) = x.valuation.as_ref().filter(|v| &v.asset == rc) {
+            Some(reporting_value(state, &amount_units(state, v)))
+        } else {
+            plan.diagnostics.push(diagnostic(
+                DiagnosticKind::MissingPrice,
+                Severity::Error,
+                fact,
+                &give,
+            ));
+            None
+        };
+        let intake = (get_net.is_positive() && !get_blocked).then(|| {
+            plan.creates.push(Create {
+                scope: get.clone(),
+                id: NodeId {
+                    origin: Origin::Fact(fact.id.clone()),
+                    event: None,
+                },
+                qty: get_net.clone(),
+                acquired_at: fact.occurred_at.clone(),
+                fresh: if &x.get.asset == rc {
+                    Some(reporting_value(state, &get_net))
+                } else {
+                    value.clone()
+                },
+            });
+            plan.creates.len() - 1
+        });
+        let mut realization = None;
+        let mut fee_unknown = false;
+        let fee_route = |r: Option<usize>| match (intake, r) {
+            (Some(n), _) if &x.get.asset != rc => Route::Into(vec![(n, BigInt::from(1))]),
+            (_, Some(r)) if &x.give.asset != rc => Route::Deduct(r),
+            _ => Route::External,
+        };
+        match pick(state, &give, &(&give_qty + &give_fee), fact, plan) {
+            Some(parts) => {
+                let r = plan.realize.len();
+                plan.realize.push(Realize {
+                    scope: give.clone(),
+                    qty: give_qty.clone(),
+                    proceeds: if &x.get.asset == rc {
+                        Some(reporting_value(state, &get_net))
+                    } else {
+                        value.clone()
+                    },
+                });
+                realization = Some(r);
+                let segments = vec![
+                    (give_qty.clone(), Route::Disposal(r)),
+                    (give_fee.clone(), fee_route(Some(r))),
+                ];
+                plan.spends.extend(route(&give, &parts, segments));
+            }
+            None => fee_unknown = give_fee.is_positive(),
+        }
+        if let Some((fee_scope, fee_qty)) = &other_fee {
+            match pick(state, fee_scope, fee_qty, fact, plan) {
+                Some(parts) => {
+                    let segments = vec![(fee_qty.clone(), fee_route(realization))];
+                    plan.spends.extend(route(fee_scope, &parts, segments));
+                }
+                None => fee_unknown = true,
+            }
+        }
+        if fee_unknown {
+            match fee_route(realization) {
+                Route::Into(_) => plan.creates[intake.expect("routed into")].fresh = None,
+                Route::Deduct(r) => plan.realize[r].proceeds = None,
+                _ => {}
+            }
+        }
+        return;
+    }
+
+    // A wrap or migration: basis, date and origin carry over to the get asset (§9).
+    let Some(parts) = pick(state, &give, &(&give_qty + &give_fee), fact, plan) else {
+        if get_net.is_positive() && !get_blocked {
+            plan.block.push(get.clone());
+            plan.diagnostics.push(diagnostic(
+                DiagnosticKind::BlockedUpstream,
+                Severity::Error,
+                fact,
+                &get,
+            ));
+        }
+        return;
+    };
+    let segments = vec![(give_qty, Route::Pending), (give_fee, Route::External)];
+    let mut spends = route(&give, &parts, segments);
+    let first = plan.creates.len();
+    let groups = if get_blocked {
+        for slice in spends.iter_mut().flat_map(|s| &mut s.slices) {
+            slice.to = Route::External;
+        }
+        Vec::new()
+    } else {
+        carry(state, fact, &parts, &mut spends, Some(&get_net), |i| {
+            Route::Into(vec![(first + i, BigInt::from(1))])
+        })
+    };
+    for (origin, acquired_at, qty) in &groups {
+        plan.creates.push(Create {
+            scope: get.clone(),
+            id: NodeId {
+                origin: origin.clone(),
+                event: Some(fact.id.clone()),
+            },
+            qty: qty.clone(),
+            acquired_at: acquired_at.clone(),
+            fresh: Some(BigRational::zero()),
+        });
+    }
+    // Fees are capitalized across the carried nodes, in proportion to their quantity.
+    let fee_route = if groups.is_empty() {
+        Route::External
+    } else {
+        Route::Into(
+            groups
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (first + i, g.2.clone()))
+                .collect(),
+        )
+    };
+    let fee_slices = spends.iter_mut().flat_map(|s| &mut s.slices);
+    let mut seen = BigInt::zero();
+    let give_qty = amount_units(state, &x.give);
+    for slice in fee_slices {
+        // The segments were give, then fee: slices past the give quantity are the fee.
+        if seen >= give_qty {
+            slice.to = fee_route.clone();
+        }
+        seen += &slice.qty;
+    }
+    plan.spends.extend(spends);
+    if let Some((fee_scope, fee_qty)) = &other_fee {
+        match pick(state, fee_scope, fee_qty, fact, plan) {
+            Some(parts) => {
+                let segments = vec![(fee_qty.clone(), fee_route.clone())];
+                plan.spends.extend(route(fee_scope, &parts, segments));
+            }
+            None => {
+                for create in &mut plan.creates[first..] {
+                    create.fresh = None;
+                }
+            }
+        }
+    }
+}
+
+fn transfer_out(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &mut Plan) {
+    let scope = Scope {
+        account: t.account.clone(),
+        asset: t.asset.clone(),
+    };
+    let qty = units(state, &t.asset, &t.qty);
+    let Some(into) = ctx.links.out_to_in.get(&fact.id) else {
+        // Dangling: the nodes leave tracking (§9).
+        if let Some(parts) = pick(state, &scope, &qty, fact, plan) {
+            plan.spends
+                .extend(route(&scope, &parts, vec![(qty.clone(), Route::External)]));
+        }
+        let mut d = diagnostic(
+            DiagnosticKind::LeftTracking,
+            Severity::Warning,
+            fact,
+            &scope,
+        );
+        d.qty = Some(qty);
+        plan.diagnostics.push(d);
+        return;
+    };
+    let Body::TransferIn(arriving) = &ctx.facts[into].body else {
+        unreachable!("links are validated");
+    };
+    let in_qty = units(state, &arriving.asset, &arriving.qty);
+    let Some(parts) = pick(state, &scope, &qty, fact, plan) else {
+        plan.transit_out = Some(TransitOut::Blocked { into: into.clone() });
+        return;
+    };
+    let (segments, target) = if state.is_reporting(&scope) {
+        let carried = (&in_qty).min(&qty).clone();
+        let rest = &qty - &carried;
+        (
+            vec![(carried, Route::Pending), (rest, Route::External)],
+            None,
+        )
+    } else if in_qty < qty {
+        (vec![(qty.clone(), Route::Pending)], Some(&in_qty))
+    } else {
+        (vec![(qty.clone(), Route::Pending)], None)
+    };
+    let mut spends = route(&scope, &parts, segments);
+    let groups = carry(state, fact, &parts, &mut spends, target, Route::Transit);
+    plan.spends.extend(spends);
+    plan.transit_out = Some(TransitOut::Groups {
+        into: into.clone(),
+        groups,
+    });
+}
+
+fn transfer_in(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &mut Plan) {
+    let scope = Scope {
+        account: t.account.clone(),
+        asset: t.asset.clone(),
+    };
+    let qty = units(state, &t.asset, &t.qty);
+    let blocked = state.blocked.contains(&scope);
+    let mut unknown = qty.clone();
+    if let Some(out) = ctx.links.in_to_out.get(&fact.id) {
+        let Body::TransferOut(leaving) = &ctx.facts[out].body else {
+            unreachable!("links are validated");
+        };
+        let out_qty = units(state, &leaving.asset, &leaving.qty);
+        unknown = (&qty - &out_qty).max(BigInt::zero());
+        plan.transit_in = Some(fact.id.clone());
+        match state.transit.get(&fact.id) {
+            Some(Transit::Blocked) if !blocked => {
+                plan.block.push(scope.clone());
+                plan.diagnostics.push(diagnostic(
+                    DiagnosticKind::BlockedUpstream,
+                    Severity::Error,
+                    fact,
+                    &scope,
+                ));
+                return;
+            }
+            Some(Transit::Groups(groups)) if !blocked => {
+                for g in groups {
+                    plan.creates.push(Create {
+                        scope: scope.clone(),
+                        id: NodeId {
+                            origin: g.origin.clone(),
+                            event: Some(fact.id.clone()),
+                        },
+                        qty: g.qty.clone(),
+                        acquired_at: g.acquired_at.clone(),
+                        fresh: g.cost.clone(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if unknown.is_positive() && !blocked {
+        // A dangling transfer in, or more arriving than left: an intake of unknown basis, except
+        // in the reporting currency, whose basis is its quantity (§9).
+        let fresh = state
+            .is_reporting(&scope)
+            .then(|| reporting_value(state, &unknown));
+        if fresh.is_none() {
+            let mut d = diagnostic(DiagnosticKind::UnknownBasis, Severity::Error, fact, &scope);
+            d.qty = Some(unknown.clone());
+            plan.diagnostics.push(d);
+        }
+        plan.creates.push(Create {
+            scope,
+            id: NodeId {
+                origin: Origin::Fact(fact.id.clone()),
+                event: None,
+            },
+            qty: unknown,
+            acquired_at: fact.occurred_at.clone(),
+            fresh,
+        });
+    }
+}

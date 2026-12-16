@@ -1,0 +1,156 @@
+{
+  "description": "AVG costs a sale at the pool's average and leaves the rest of the pool open; an emptied pool starts afresh.",
+  "book": {
+    "method": "avg",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 8
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "2200000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "1000000.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10000"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-02-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "1200000.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10000"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-03-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "11000"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "1210000.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1000000.00",
+        "proceeds": "1000000.00",
+        "basis": "1000000.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "pool": "f0",
+            "qty": "1000000.00",
+            "cost": "1000000.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1200000.00",
+        "proceeds": "1200000.00",
+        "basis": "1200000.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "pool": "f1",
+            "qty": "1200000.00",
+            "cost": "1200000.00"
+          }
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "11000.00000000",
+        "proceeds": "1210000.00",
+        "basis": "1210000.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "pool": "f2",
+            "qty": "11000.00000000",
+            "cost": "1210000.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "pool": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1210000.00",
+        "cost": "1210000.00"
+      },
+      {
+        "pool": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "9000.00000000",
+        "cost": "990000.00"
+      }
+    ],
+    "diagnostics": []
+  }
+}

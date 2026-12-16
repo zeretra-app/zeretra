@@ -1,0 +1,134 @@
+{
+  "description": "A swap between two non-reporting assets with no valuation: proceeds and the new lot's cost are unknown.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    },
+    {
+      "id": "ETH",
+      "scale": 8
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "100.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "1"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "1"
+      },
+      "get": {
+        "asset": "ETH",
+        "qty": "2"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "1",
+        "basis": "100.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "1",
+            "cost": "100.00"
+          }
+        ],
+        "flags": [
+          "incomplete"
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "ETH"
+        },
+        "qty": "2.00000000",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "missing_price",
+        "severity": "error",
+        "at": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        }
+      }
+    ]
+  }
+}

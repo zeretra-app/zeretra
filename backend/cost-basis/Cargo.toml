@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/regimes", "crates/server", "crates/contract"]
+members = ["crates/core", "crates/json", "crates/regimes", "crates/server", "crates/contract"]
 
 [workspace.package]
 version = "0.0.0"
@@ -10,6 +10,12 @@ publish = false
 
 [workspace.dependencies]
 zeretra-cost-basis-core = { path = "crates/core" }
+zeretra-cost-basis-json = { path = "crates/json" }
+num-bigint = { version = "0.4", default-features = false, features = ["std"] }
+num-rational = { version = "0.4", default-features = false, features = ["std", "num-bigint"] }
+num-integer = { version = "0.1", default-features = false, features = ["std"] }
+num-traits = { version = "0.2", default-features = false, features = ["std"] }
+proptest = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"

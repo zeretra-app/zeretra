@@ -1,6 +1,8 @@
 # Cost Basis Engine: Model Spec
 
-> Status: **draft for review** (2026-12-11). Captures the cost-basis engine model as settled in discussion. Written fresh: it doesn't build on v1 or on `redesign.md`. Items marked **Open** aren't decided.
+> Status: **draft for review** (2026-12-16). Captures the cost-basis engine model as settled in discussion. Written fresh: it doesn't build on v1 or on `redesign.md`. Items marked **Open** aren't decided.
+>
+> **Implemented so far** (`backend/cost-basis/crates/core`): the fold for `exchange/1` and the transfer kinds, with FIFO, LIFO, HIFO and AVG, the neutral planners, the diagnostics they raise, and output rounding. Not yet: Spec ID and every other fact kind, elections and method changes, checkpoints and resume, look-ahead, the full graph output, and `as_of`/`known_as_of`.
 
 ## 1. What the engine is
 
@@ -226,6 +228,9 @@ The ordering rule is part of the engine version. A change to it is a versioned c
 ### 7.3 Identity and lineage
 
 - **A remainder's ID is `origin@event`**, where *event* is the spending event (sale, transfer, fee, reorganization). Deterministic: no random UUIDs, no counters. For example, `f2@f3` is what's left of the lot from fact `f2` after fact `f3` took part of it. A lot spent again keeps the origin and changes the event: `f2@f5`. **A node ID is stored as the pair `{origin, event}`;** `origin@event` is only its display form. Fact IDs are opaque (D1) and may themselves contain `@`, so the string form is never parsed.
+- **A node ID is unique within its scope, not globally:** a node is identified by its scope and `{origin, event}`. One event can leave a remainder and carry quantity of the same origin into another scope (a partial wrap of `f2` by `f3` leaves `f2@f3` in the give asset and creates `f2@f3` in the get asset), so `{origin, event}` alone isn't unique.
+- **A node carried in** (by a linked transfer or a carry-over exchange) is `origin@event` in the destination, where *event* is the fact that brought it (the `transfer_in`, or the exchange). **Carried parts of the same origin arriving together are merged into one node:** they share the origin's date and unit cost, so nothing is lost, and the ID stays unique.
+- **A shortfall** (§11) is a node with origin `shortfall:event` and unknown cost (in the reporting currency, its cost is its quantity). Carried on, it keeps that origin, and its `acquired_at` is the shortfall's event time.
 - **`parent`** is stored on the derived node for cheap traversal. It's also derivable, and a validator checks the two agree.
 - **Origin is preserved** through transfers, reorganizations and carry-over exchanges, so Spec ID and holding periods survive moves.
 - IDs stay stable whenever the underlying relationship is unchanged, so two versions of the graph can be diffed meaningfully.
@@ -242,7 +247,13 @@ A method is a **matcher** (which nodes, how much) plus a **coster** (what basis 
 | Spec ID | from `LotSelect` facts | per node |
 | AVG (moving) | none needed for cost | pool: qty × C/Q |
 
-**Tie-breaks are part of each method's spec,** e.g. HIFO compares unit cost, then acquired_at, then origin ID. Note that **HIFO's choice of nodes depends on the reporting currency**, because costs are measured in it.
+**Tie-breaks are part of each method's spec.** Note that **HIFO's choice of nodes depends on the reporting currency**, because costs are measured in it.
+
+| Method | Order |
+|---|---|
+| FIFO | `acquired_at`, then origin (fact origins before shortfall origins, then by ID, byte order), then the fold position of the event that started the node's line (a remainder keeps its node's) |
+| LIFO | FIFO's order, reversed |
+| HIFO | unit cost, highest first, then FIFO's order |
 
 ### 8.1 AVG
 
@@ -294,6 +305,10 @@ For AVG → lot-based:
 - **Price precedence:** a user override for the event, then the source's own valuation, then the oracle. Realizations valued by an override say so.
 - **A swap fee** paid in the give asset, the get asset or a third asset is its own spending event within the swap.
 - **Each fill is its own event,** so each fill creates its own lot.
+- **Fees in the neutral book** aren't disposals. The fee's nodes are spent (in the give asset, together with the give side, as one spend), and their cost goes into the basis of the lot the fill acquires. When the fill acquires the reporting currency (whose basis must equal its quantity), the fee's cost reduces the proceeds instead; when it acquires nothing, the cost leaves tracking as an expense. A fee in the get asset is taken from what arrives. In a carry-over exchange, the fee's cost is split across the carried nodes by quantity. Regimes that treat paying a fee in a non-reporting asset as a disposal override this.
+- **A wrap or migration into the reporting currency is a trade:** a reporting-currency node's cost is its quantity, so basis can't be carried into it.
+- **A carry-over exchange scales quantity, not cost:** the received quantity is split across the carried origins by largest remainder, in proportion to what each gave (§5). An origin allotted zero units gives its cost to the origin allotted the most.
+- **A linked transfer that arrives with less than left** carries all the basis: the difference was a network fee, and the arriving quantity is split across origins like a carry-over exchange. In the reporting currency, the difference leaves tracking instead. **One that arrives with more** brings the excess as an intake of unknown basis (`unknown_basis`), except in the reporting currency.
 - **`Reorganization` covers splits, reverse splits, mergers, migrations and spin-offs.** Output `basis_fraction`s sum exactly to 1. Cash in lieu is a separate `Exchange`. A missing basis fraction makes the outputs' costs unknown.
 
 ## 10. Books, planners and regimes
@@ -327,9 +342,15 @@ The engine finds problems and explains them. The data layer and UI decide how to
 | `unexplained_balance_change` / `conflicting_snapshots` | warning | reconciliation (§12) |
 | `late_facts_in_closed_period` | warning | the facts are held (§13) |
 | `stale` | error | a recalculation is queued or held. Affected numbers are marked as updating |
+| `invalid_link` | error | a `TransferLink` that doesn't connect an existing `TransferOut` to an existing `TransferIn` of the same asset. Ignored: both sides stay dangling |
+| `conflicting_links` | error | a transfer side named by more than one valid link. All of its links are ignored |
+| `hifo_unknown_basis` | error | **blocks** the scope (the HIFO caveat below) |
+| `blocked_upstream` | error | **blocks** a scope fed by a blocked one: a linked transfer or carry-over exchange out of it |
 | `regime_violation` | error | a bug in the regime |
 
-**HIFO caveat:** unknown costs make HIFO's choice of nodes uncertain, so in a HIFO book an unknown cost **blocks** later matching in that scope.
+**HIFO caveat:** unknown costs make HIFO's choice of nodes uncertain, so in a HIFO book an unknown cost **blocks** later matching in that scope. A spend that takes everything open needs no choice, so it doesn't block.
+
+**A blocked scope** produces nothing from its blocking event on: no realizations, no spends, no intakes, and no open nodes in the output. Events that touch it still compute what they can: a trade out of a blocked scope still brings in the get side at its value.
 
 ## 12. Reconciliation
 
@@ -415,13 +436,16 @@ ComputeResult {
 
 Periods aren't an engine concept beyond `as_of` and time ranges. The reporter groups results by period.
 
+**Refused input.** Besides `unsupported_input` (§3.3), the engine refuses as a whole, with every problem listed, input it can't fold: a regime it doesn't have, a reporting currency without a scale, duplicate fact IDs, a fact naming an asset with no scale, a wrap or migration whose give and get are the same asset (carrying basis from a scope into itself has no meaning), or a quantity with more significant decimals than its asset's scale (§5; trailing zeros beyond the scale are accepted, since the value is still exact). `ledger` validates the same rules when facts are written, so a refusal means a bug or a scale change.
+
 ## 16. Output and rounding
 
 - **Every money value** is returned both exact (a ratio or a full-precision string) and rounded to the reporting currency's minor unit.
 - **gain = rounded proceeds − rounded basis.** The gain is never rounded on its own.
 - **Split amounts** (e.g. per-edge basis) are allocated by largest remainder, ties broken by node ID, so they sum exactly to the rounded total.
 - **Report totals** are the sum of rounded rows, with the exact total also given. A regime can override this.
-- **Rounding mode and decimal places** are regime parameters.
+- **Rounding mode and decimal places** are regime parameters. The neutral regime rounds **half to even**, to the reporting currency's scale.
+- **The exact value** is a decimal when it terminates, otherwise a reduced fraction (`100/3`). The output gives it beside the rounded value only when they differ.
 - **Unrealized P&L** (market value − basis of open nodes) belongs to the reporter, using `PriceObservation` facts.
 
 ## 17. Deployment shape
@@ -476,6 +500,12 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
 | 30 | Fact schemas in JSON Schema; facts stored as their canonical bytes | one representation for schema, storage and hashing; nothing is re-encoded, so hashes can't drift | Protobuf (proto3 presence can't tell absent from default, a second representation to map to `c1`, and re-encoding by an older reader drops unknown fields and breaks the hash); JSON Type Definition (its code generator is barely maintained) |
 | 31 | Per-kind schema versions | changing one fact kind doesn't bump the rest | one global schema version |
 | 32 | Kind versions record their arrival release; readers first, writers one release later, enforced in writers' code; a strict engine as backstop | the engine deploys separately, so skew is real; this rules it out by construction instead of by deployment discipline (adapted from flagwise's open enums) | relying on deployment order alone; a runtime capabilities event (kept in reserve); computing partial results around unknown facts |
+| 33 | Node IDs are unique within a scope; carried parts of one origin arriving together merge into one node (§7.3) | `{origin, event}` collides when one event leaves a remainder and carries the same origin elsewhere (a partial wrap), or carries two nodes of one origin into one scope; same-origin parts share date and unit cost, so merging loses nothing | globally unique `{origin, event}` (provably collides); a counter or part index in the ID (unstable when facts change) |
+| 34 | Plans route every consumed part to exactly one destination (a disposal's basis, a deduction from proceeds, created nodes, a transfer in transit, or out of tracking), and the core computes every cost | conservation of quantity and cost holds by construction for any planner, including regimes'; the core never trusts a planner's arithmetic | planners computing costs (each regime re-implements, and can break, conservation); checking conservation after the fact |
+| 35 | Neutral fees are capitalized into what the fill acquires, else deducted from proceeds, else an expense (§9) | needs no price for the fee asset, conserves cost, and keeps the reporting currency's gain at exactly 0 | realizing the fee asset at fair value (needs a price per fee; a regime choice); always deducting from proceeds (a buy with the reporting currency would show a non-zero gain on it) |
+| 36 | A linked transfer arriving short carries all its basis; arriving long, the excess has unknown basis (§9) | the shortfall in transit is a network fee, part of the cost of what arrived; extra quantity with no known source must not get an invented basis | treating the difference as a disposal; spreading basis over the excess |
+| 37 | The neutral regime rounds half to even | unbiased over many rows; regimes override it | half up (biased); truncation |
+| 38 | Quantities with more decimals than their asset's scale make the whole input refused | quantity flow can't be represented exactly, and partial results from input the engine can't represent are never produced (§3.3) | rounding the quantity (invents a difference); a per-fact diagnostic (the scope's quantity flow would be unknown anyway) |
 
 ## 20. Open questions
 
@@ -485,6 +515,8 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
 4. Which regime to build first (a product decision).
 5. DeFi positions beyond wrapping.
 6. The rate of the fold before arithmetic gets slow (see §21), and whether exact ratios hold up for AVG.
+7. `left_tracking` on a dangling transfer out of the reporting currency (a withdrawal to a bank): the spec raises it like any other, which may be noise for fiat. Keep, lower to info, or drop for the reporting currency?
+8. "Later results are provisional" after a shortfall (§11) isn't marked yet: realizations touching the shortfall are flagged `incomplete`, others aren't flagged. Does anything need the broader mark?
 
 ## 21. Measurements before relying on assumptions
 
@@ -505,3 +537,5 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
   - resume equals full (§14.5)
   - AVG → lot-based conserves Q and C
 - **Differential tests** against any other implementation the engine replaces or is ported to.
+
+**In place** (`crates/core/tests/properties.rs`, over random histories with every method): determinism under any input order, the reporting currency's zero gain, quantity conservation per scope, cost conservation (open + realized = what came in), methods agreeing at one unit cost, rounded edges summing to the rounded basis, and HIFO blocking only after an unknown cost. The Spec ID, resume and AVG → lot-based properties wait for those features.

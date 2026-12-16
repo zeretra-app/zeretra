@@ -1,0 +1,15 @@
+[package]
+name = "zeretra-cost-basis-json"
+description = "The engine's JSON boundary: strict c1 facts in, results out."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+zeretra-cost-basis-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+zeretra-cost-basis-contract = { path = "../contract" }

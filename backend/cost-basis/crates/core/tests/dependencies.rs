@@ -2,7 +2,8 @@
 //! could bring I/O, an async runtime or a clock can't slip in unnoticed. Extending the list is a
 //! deliberate, reviewed decision.
 
-const ALLOWED: &[&str] = &[];
+/// Pure arithmetic only: big integers for base units, exact ratios for costs (spec §5).
+const ALLOWED: &[&str] = &["num-bigint", "num-rational", "num-integer", "num-traits"];
 
 #[test]
 fn core_depends_only_on_allowed_crates() {

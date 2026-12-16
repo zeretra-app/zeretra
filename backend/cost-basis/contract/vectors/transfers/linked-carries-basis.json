@@ -1,0 +1,173 @@
+{
+  "description": "A linked transfer carries basis, date and origin; when less arrives than left, the difference was a fee and its basis stays with what arrived.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "500.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "transfer_out/1",
+      "id": "t1",
+      "occurred_at": "2026-02-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "4"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "t2",
+      "occurred_at": "2026-01-31T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "asset": "XYZ",
+      "qty": "3"
+    },
+    {
+      "schema_version": "transfer_link/1",
+      "id": "l1",
+      "occurred_at": "2026-02-01T00:00:00.000000Z",
+      "source": "manual",
+      "out": "t1",
+      "in": "t2"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-03-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "give": {
+        "asset": "XYZ",
+        "qty": "3"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "400.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "500.00",
+        "proceeds": "500.00",
+        "basis": "500.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "500.00",
+            "cost": "500.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "qty": "3",
+        "proceeds": "400.00",
+        "basis": "200.00",
+        "gain": "200.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1",
+              "event": "t2"
+            },
+            "qty": "3",
+            "cost": "200.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "500.00",
+        "cost": "500.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "t1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "6",
+        "cost": "300.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "USD"
+        },
+        "qty": "400.00",
+        "cost": "400.00",
+        "acquired_at": "2026-03-01T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": []
+  }
+}

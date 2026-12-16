@@ -1,8 +1,149 @@
 //! The cost-basis engine's pure core (`docs/cost-basis-model.md`).
 //!
-//! A deterministic function from facts and a book to a graph of lots, realizations and diagnostics.
-//! It does no I/O and reads no clock: the same facts, book and engine version always give the same
-//! output, IDs included. Nothing is implemented yet.
+//! A deterministic function from facts and a book to lots, realizations and diagnostics. It does
+//! no I/O and reads no clock: the same facts, book and engine version always give the same output,
+//! IDs included.
+//!
+//! The fold: facts are ordered (§4); for each, a planner reads the state and returns a plan
+//! (§10); the core validates the plan and applies it, computing every cost itself so quantity and
+//! cost are conserved by construction (§7.2); the result is rounded only at output (§16).
+
+mod fact;
+mod model;
+mod number;
+mod order;
+mod output;
+mod plan;
+mod planner;
+
+pub use fact::{
+    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, Sequence,
+    Timestamp, Transfer,
+};
+pub use model::{
+    Book, ComputeRequest, ComputeResult, Diagnostic, DiagnosticKind, Edge, Holding, InputError,
+    Method, Money, NodeId, Open, Origin, Realization, Scope, Severity,
+};
+pub use num_bigint::{BigInt, Sign};
+pub use num_rational::BigRational;
+pub use number::{pow10, to_units};
+
+use std::collections::{BTreeMap, BTreeSet};
 
 /// This engine's version, recorded in every result's provenance.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The only regime this engine has: neutral planners, half-even rounding.
+pub const NEUTRAL: &str = "neutral";
+
+/// Computes a book from facts. Input the engine can't fully understand is refused as a whole,
+/// with every problem found: no partial result is ever produced from it (§3.3).
+pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError>> {
+    let facts = validate(request)?;
+    let links = order::links(&facts);
+    let ordered = order::order(&facts, &links);
+    let mut state = plan::State {
+        method: request.book.method,
+        reporting_currency: request.book.reporting_currency.clone(),
+        scales: request.assets.clone(),
+        holdings: BTreeMap::new(),
+        blocked: BTreeSet::new(),
+        transit: BTreeMap::new(),
+    };
+    let ctx = planner::Ctx {
+        facts: &facts,
+        links: &links,
+    };
+    let mut realizations = Vec::new();
+    let mut diagnostics = Vec::new();
+    for (seq, fact) in ordered.into_iter().enumerate() {
+        let mut plan = planner::plan(&state, &ctx, fact);
+        let raised = std::mem::take(&mut plan.diagnostics);
+        match plan::apply(&mut state, &fact.id, seq, plan) {
+            Ok(done) => {
+                realizations.extend(done);
+                diagnostics.extend(raised);
+            }
+            Err(why) => {
+                // The neutral planners never produce an invalid plan: a failure here is a bug.
+                debug_assert!(false, "invalid plan for {}: {why}", fact.id);
+                diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::RegimeViolation,
+                    severity: Severity::Error,
+                    at: fact.id.clone(),
+                    scope: None,
+                    qty: None,
+                });
+            }
+        }
+    }
+    Ok(output::result(&state, realizations, diagnostics))
+}
+
+/// Checks what the fold relies on: a known regime, unique fact IDs, every asset known, every
+/// quantity representable in its asset's scale (§5), and carry-over exchanges that change asset.
+fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<InputError>> {
+    let mut errors = Vec::new();
+    let mut error = |at: Option<&FactId>, message: String| {
+        errors.push(InputError {
+            at: at.cloned(),
+            message,
+        })
+    };
+    if request.book.regime != NEUTRAL {
+        error(None, format!("unknown regime {:?}", request.book.regime));
+    }
+    if !request
+        .assets
+        .contains_key(&request.book.reporting_currency)
+    {
+        error(None, "the reporting currency isn't among the assets".into());
+    }
+    let mut facts = BTreeMap::new();
+    for fact in &request.facts {
+        if facts.insert(&fact.id, fact).is_some() {
+            error(Some(&fact.id), "duplicate fact ID".into());
+        }
+        let mut check = |asset: &AssetId, qty: Option<&Decimal>| match request.assets.get(asset) {
+            None => error(Some(&fact.id), format!("unknown asset {asset}")),
+            Some(&scale) => {
+                if let Some(q) = qty
+                    && to_units(q, scale).is_none()
+                {
+                    error(
+                        Some(&fact.id),
+                        format!("{} has more decimals than {asset}'s scale", q.as_str()),
+                    );
+                }
+            }
+        };
+        match &fact.body {
+            Body::Exchange(x) => {
+                for amount in [Some(&x.give), Some(&x.get), x.fee.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    check(&amount.asset, Some(&amount.qty));
+                }
+                // A valuation is used only in the reporting currency; its asset must be known.
+                if let Some(v) = &x.valuation {
+                    check(&v.asset, Some(&v.qty));
+                }
+                // Carrying basis from a scope into itself has no meaning.
+                if x.kind != ExchangeKind::Trade && x.give.asset == x.get.asset {
+                    error(
+                        Some(&fact.id),
+                        "a wrap or migration must change the asset".into(),
+                    );
+                }
+            }
+            Body::TransferIn(t) | Body::TransferOut(t) => check(&t.asset, Some(&t.qty)),
+            Body::TransferLink { .. } => {}
+        }
+    }
+    if errors.is_empty() {
+        Ok(facts)
+    } else {
+        Err(errors)
+    }
+}

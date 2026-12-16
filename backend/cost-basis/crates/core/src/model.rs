@@ -1,0 +1,194 @@
+//! The engine's inputs and outputs: books, scopes, nodes, realizations and diagnostics (spec §6,
+//! §7, §10, §11, §15, §16).
+
+use crate::fact::{AccountId, AssetId, Fact, FactId, Timestamp};
+use num_bigint::BigInt;
+use num_rational::BigRational;
+use std::collections::BTreeMap;
+
+/// A method: a matcher plus a coster (§8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// Oldest first: by `acquired_at`, then origin, then the node's position in the fold.
+    Fifo,
+    /// FIFO's order reversed.
+    Lifo,
+    /// Highest unit cost first, then FIFO's order. An unknown cost blocks matching (§11).
+    Hifo,
+    /// A moving-average pool per scope (§8.1).
+    Avg,
+}
+
+/// A book (§10). This slice has one method for every scope and the neutral regime only; method
+/// elections arrive with their fact kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Book {
+    pub method: Method,
+    pub reporting_currency: AssetId,
+    pub regime: String,
+}
+
+/// What the engine is asked to compute (§15, the part this slice supports).
+#[derive(Clone, Debug)]
+pub struct ComputeRequest {
+    pub book: Book,
+    /// Every asset the facts use, with its scale (decimals). `AssetInfo` facts replace this later.
+    pub assets: BTreeMap<AssetId, u32>,
+    /// In any order: the engine orders them (§4).
+    pub facts: Vec<Fact>,
+}
+
+/// An account (or wallet) and an asset (§6).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Scope {
+    pub account: AccountId,
+    pub asset: AssetId,
+}
+
+/// Where a node's quantity first entered tracking. Kept through transfers and carry-over
+/// exchanges (§7.3).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Origin {
+    /// The fact that created the intake.
+    Fact(FactId),
+    /// A shortfall: quantity spent beyond what was open, at this event (§11).
+    Shortfall(FactId),
+}
+
+/// A node's identity within its scope: `origin@event` (§7.3). `event` is absent for the node an
+/// intake created, and names the fact that produced it otherwise: the spend that left a
+/// remainder, or the event that carried quantity in.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId {
+    pub origin: Origin,
+    pub event: Option<FactId>,
+}
+
+/// What a spend consumed, or what is open: a lot-based node, or an AVG pool state named by the
+/// event that produced it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Holding {
+    Node(NodeId),
+    Pool(FactId),
+}
+
+/// An exact value with its rounding to the reporting currency's minor unit (§16).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Money {
+    pub exact: BigRational,
+    /// Minor units of the reporting currency.
+    pub rounded: BigInt,
+}
+
+/// One consumed part of a realization.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edge {
+    pub from: Holding,
+    /// Base units of the realization's asset.
+    pub qty: BigInt,
+    /// `None` when unknown. Rounded parts sum exactly to the rounded basis (§16).
+    pub cost: Option<Money>,
+}
+
+/// A disposal (§15).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Realization {
+    pub event: FactId,
+    pub scope: Scope,
+    pub qty: BigInt,
+    pub proceeds: Option<Money>,
+    pub basis: Option<Money>,
+    /// Rounded proceeds − rounded basis, in minor units (§16). `None` when either is unknown.
+    pub gain: Option<BigInt>,
+    pub edges: Vec<Edge>,
+    /// Proceeds or basis is unknown.
+    pub incomplete: bool,
+}
+
+/// An open node or pool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Open {
+    pub holding: Holding,
+    pub scope: Scope,
+    pub qty: BigInt,
+    pub cost: Option<Money>,
+    /// Absent for AVG pools.
+    pub acquired_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// The diagnostic kinds this slice raises (§11). An open set: consumers tolerate unknown kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagnosticKind {
+    /// A spend larger than the open quantity.
+    Shortfall,
+    /// An intake whose basis isn't known.
+    UnknownBasis,
+    /// A value the book needs has no price in the reporting currency.
+    MissingPrice,
+    /// A dangling transfer out: the nodes left tracking.
+    LeftTracking,
+    /// A link that doesn't connect a transfer out to a transfer in of the same asset.
+    InvalidLink,
+    /// A transfer side linked more than once: all its links are ignored.
+    ConflictingLinks,
+    /// HIFO can't choose between nodes when one's cost is unknown: blocks the scope (§11).
+    HifoUnknownBasis,
+    /// The scope is blocked because a blocked scope feeds it.
+    BlockedUpstream,
+    /// A planner produced an invalid plan; the event wasn't applied (§10).
+    RegimeViolation,
+}
+
+impl DiagnosticKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shortfall => "shortfall",
+            Self::UnknownBasis => "unknown_basis",
+            Self::MissingPrice => "missing_price",
+            Self::LeftTracking => "left_tracking",
+            Self::InvalidLink => "invalid_link",
+            Self::ConflictingLinks => "conflicting_links",
+            Self::HifoUnknownBasis => "hifo_unknown_basis",
+            Self::BlockedUpstream => "blocked_upstream",
+            Self::RegimeViolation => "regime_violation",
+        }
+    }
+
+    /// Whether the diagnostic blocks its scope from its event onward.
+    pub fn blocks(self) -> bool {
+        matches!(self, Self::HifoUnknownBasis | Self::BlockedUpstream)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub kind: DiagnosticKind,
+    pub severity: Severity,
+    /// The fact it's about.
+    pub at: FactId,
+    pub scope: Option<Scope>,
+    /// Base units of the scope's asset, when a quantity is involved.
+    pub qty: Option<BigInt>,
+}
+
+/// The result of a computation (§15). Realizations and diagnostics are in fold order; open
+/// holdings by scope, then in their method's order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputeResult {
+    pub realizations: Vec<Realization>,
+    pub open: Vec<Open>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Input the engine refuses as a whole: no partial result is produced from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputError {
+    pub at: Option<FactId>,
+    pub message: String,
+}

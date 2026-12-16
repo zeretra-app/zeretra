@@ -1,0 +1,230 @@
+{
+  "description": "A wrap carries basis, date and origin to the new asset, scaled to the quantity received, and realizes nothing.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "ETH",
+      "scale": 8
+    },
+    {
+      "id": "WSTX",
+      "scale": 8
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "300.00"
+      },
+      "get": {
+        "asset": "ETH",
+        "qty": "2"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "200.00"
+      },
+      "get": {
+        "asset": "ETH",
+        "qty": "1"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "ETH",
+        "qty": "2.5"
+      },
+      "get": {
+        "asset": "WSTX",
+        "qty": "2.4"
+      },
+      "kind": "wrap"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f4",
+      "occurred_at": "2026-02-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "WSTX",
+        "qty": "1"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "400.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "300.00",
+        "proceeds": "300.00",
+        "basis": "300.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "300.00",
+            "cost": "300.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "200.00",
+        "proceeds": "200.00",
+        "basis": "200.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "200.00",
+            "cost": "200.00"
+          }
+        ]
+      },
+      {
+        "event": "f4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "WSTX"
+        },
+        "qty": "1.00000000",
+        "proceeds": "400.00",
+        "basis": "156.25",
+        "gain": "243.75",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1",
+              "event": "f3"
+            },
+            "qty": "1.00000000",
+            "cost": "156.25"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "f2",
+          "event": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "ETH"
+        },
+        "qty": "0.50000000",
+        "cost": "100.00",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "500.00",
+        "cost": "500.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "400.00",
+        "cost": "400.00",
+        "acquired_at": "2026-02-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "f4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "WSTX"
+        },
+        "qty": "0.92000000",
+        "cost": "143.75",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2",
+          "event": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "WSTX"
+        },
+        "qty": "0.48000000",
+        "cost": "100.00",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": []
+  }
+}

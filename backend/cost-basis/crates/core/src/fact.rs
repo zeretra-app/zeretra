@@ -1,0 +1,262 @@
+//! Facts as the engine reads them (spec §3). Parsing them from c1 JSON is the `json` crate's job;
+//! the types here check their own lexical rules again, so the core never trusts its caller.
+
+use std::cmp::Ordering;
+use std::fmt;
+
+macro_rules! opaque_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn new(id: impl Into<String>) -> Result<Self, String> {
+                let id = id.into();
+                if id.is_empty() {
+                    return Err(concat!(stringify!($name), " is empty").into());
+                }
+                Ok(Self(id))
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+opaque_id!(
+    /// A fact's stable, opaque ID (D1). Never parsed; compared byte by byte.
+    FactId
+);
+opaque_id!(
+    /// An opaque asset ID (D5).
+    AssetId
+);
+opaque_id!(
+    /// An opaque account or wallet ID (D6).
+    AccountId
+);
+
+/// A c1 timestamp: RFC 3339, UTC, `Z`, exactly six fractional digits (§3.1). Fixed width, so
+/// ordering the strings orders the instants.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Timestamp(String);
+
+impl Timestamp {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let b = text.as_bytes();
+        let digit = |i: usize| b[i].is_ascii_digit();
+        let num = |from: usize, to: usize| text[from..to].parse::<u32>().unwrap_or(u32::MAX);
+        let shape = b.len() == 27
+            && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+                .iter()
+                .all(|&i| digit(i))
+            && (20..26).all(digit)
+            && b[4] == b'-'
+            && b[7] == b'-'
+            && b[10] == b'T'
+            && b[13] == b':'
+            && b[16] == b':'
+            && b[19] == b'.'
+            && b[26] == b'Z';
+        let fields = shape
+            && (1..=12).contains(&num(5, 7))
+            && (1..=31).contains(&num(8, 10))
+            && num(11, 13) <= 23
+            && num(14, 16) <= 59
+            && num(17, 19) <= 59;
+        if fields {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(format!(
+                "{text:?} isn't a c1 timestamp (UTC, six fractional digits)"
+            ))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A source's own sequence for facts with equal timestamps (§4): a decimal integer, compared as
+/// a number.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Sequence(String);
+
+impl Sequence {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let ok = !text.is_empty()
+            && text.bytes().all(|c| c.is_ascii_digit())
+            && (text == "0" || !text.starts_with('0'));
+        if ok {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(format!("{text:?} isn't a sequence"))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Ord for Sequence {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // No leading zeros, so a longer string is a larger number.
+        (self.0.len(), &self.0).cmp(&(other.0.len(), &other.0))
+    }
+}
+
+impl PartialOrd for Sequence {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A positive exact decimal, as the source reported it (D4): no sign, exponent or leading zeros.
+/// Turned into base units with its asset's scale only inside the engine (§5).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Decimal(String);
+
+impl Decimal {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let (int, frac) = match text.split_once('.') {
+            Some((i, f)) => (i, Some(f)),
+            None => (text, None),
+        };
+        let int_ok = !int.is_empty()
+            && int.bytes().all(|c| c.is_ascii_digit())
+            && (int == "0" || !int.starts_with('0'));
+        let frac_ok = frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|c| c.is_ascii_digit()));
+        let positive = text.bytes().any(|c| (b'1'..=b'9').contains(&c));
+        if int_ok && frac_ok && positive {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(format!("{text:?} isn't a positive exact decimal"))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// An asset and a positive quantity of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Amount {
+    pub asset: AssetId,
+    pub qty: Decimal,
+}
+
+/// What an `Exchange` does to basis (§9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExchangeKind {
+    /// Realizes: the give side is disposed of, the get side is a new intake.
+    Trade,
+    /// Carries basis, date and origin over to the get asset.
+    Wrap,
+    /// Like `Wrap`.
+    Migrate,
+}
+
+/// One fill (`exchange/1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exchange {
+    pub account: AccountId,
+    pub give: Amount,
+    pub get: Amount,
+    pub fee: Option<Amount>,
+    pub valuation: Option<Amount>,
+    pub kind: ExchangeKind,
+}
+
+/// One side of a transfer (`transfer_in/1`, `transfer_out/1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    pub account: AccountId,
+    pub asset: AssetId,
+    pub qty: Decimal,
+}
+
+/// What a fact says happened. One variant per fact kind the engine reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    Exchange(Exchange),
+    TransferIn(Transfer),
+    TransferOut(Transfer),
+    /// Connects a `TransferOut` (`out`) to a `TransferIn` (`into`).
+    TransferLink {
+        out: FactId,
+        into: FactId,
+    },
+}
+
+/// A fact: the common fields (§3) and its body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact {
+    pub id: FactId,
+    pub occurred_at: Timestamp,
+    pub source: String,
+    pub source_sequence: Option<Sequence>,
+    pub body: Body,
+}
+
+impl Fact {
+    /// The fact's kind and version, e.g. `exchange/1`.
+    pub fn kind(&self) -> &'static str {
+        match self.body {
+            Body::Exchange(_) => "exchange/1",
+            Body::TransferIn(_) => "transfer_in/1",
+            Body::TransferOut(_) => "transfer_out/1",
+            Body::TransferLink { .. } => "transfer_link/1",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps() {
+        assert!(Timestamp::parse("2026-01-02T00:00:00.000000Z").is_ok());
+        for bad in [
+            "2026-01-02T00:00:00Z",
+            "2026-01-02T00:00:00.000000+00:00",
+            "2026-13-02T00:00:00.000000Z",
+            "2026-01-02T24:00:00.000000Z",
+            "2026-01-02 00:00:00.000000Z",
+        ] {
+            assert!(Timestamp::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn decimals() {
+        for good in ["1", "0.1", "10.50", "1000000.00"] {
+            assert!(Decimal::parse(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "", "0", "0.00", "01", "-1", "1e3", "1.", ".5", "1.2.3", "+1",
+        ] {
+            assert!(Decimal::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn sequences_compare_as_numbers() {
+        let s = |t| Sequence::parse(t).unwrap();
+        assert!(s("9") < s("10"));
+        assert!(s("0") < s("1"));
+        assert!(Sequence::parse("01").is_err());
+    }
+}

@@ -85,7 +85,16 @@
         "qty": "1000000.00",
         "proceeds": "1000000.00",
         "basis": "1000000.00",
-        "gain": "0.00"
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "1000000.00",
+            "cost": "1000000.00"
+          }
+        ]
       },
       {
         "event": "f2",
@@ -96,7 +105,17 @@
         "qty": "1200000.00",
         "proceeds": "1200000.00",
         "basis": "1200000.00",
-        "gain": "0.00"
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "1200000.00",
+            "cost": "1200000.00"
+          }
+        ]
       },
       {
         "event": "f3",
@@ -104,19 +123,23 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
-        "qty": "11000",
+        "qty": "11000.00000000",
         "proceeds": "1210000.00",
         "basis": "1120000.00",
         "gain": "90000.00",
         "edges": [
           {
-            "node": "f1",
-            "qty": "10000",
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "10000.00000000",
             "cost": "1000000.00"
           },
           {
-            "node": "f2",
-            "qty": "1000",
+            "node": {
+              "origin": "f2"
+            },
+            "qty": "1000.00000000",
             "cost": "120000.00"
           }
         ]
@@ -124,26 +147,29 @@
     ],
     "open": [
       {
-        "node": "f2@f3",
-        "scope": {
-          "account": "acct-1",
-          "asset": "XYZ"
+        "node": {
+          "origin": "f3"
         },
-        "qty": "9000",
-        "cost": "1080000.00",
-        "acquired_at": "2026-02-02T00:00:00.000000Z",
-        "origin": "f2"
-      },
-      {
-        "node": "f3",
         "scope": {
           "account": "acct-1",
           "asset": "USD"
         },
         "qty": "1210000.00",
         "cost": "1210000.00",
-        "acquired_at": "2026-03-02T00:00:00.000000Z",
-        "origin": "f3"
+        "acquired_at": "2026-03-02T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2",
+          "event": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "9000.00000000",
+        "cost": "1080000.00",
+        "acquired_at": "2026-02-02T00:00:00.000000Z"
       }
     ],
     "diagnostics": []

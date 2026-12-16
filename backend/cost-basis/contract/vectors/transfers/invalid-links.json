@@ -1,0 +1,134 @@
+{
+  "description": "A link to a missing fact is invalid; a side linked twice makes all its links conflicting; either way the transfers stay dangling.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "1"
+    },
+    {
+      "schema_version": "transfer_out/1",
+      "id": "t-out",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "1"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "t-in",
+      "occurred_at": "2026-01-02T12:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "asset": "XYZ",
+      "qty": "1"
+    },
+    {
+      "schema_version": "transfer_link/1",
+      "id": "l1",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "out": "t-out",
+      "in": "t-in"
+    },
+    {
+      "schema_version": "transfer_link/1",
+      "id": "l2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "out": "t-out",
+      "in": "t-in"
+    },
+    {
+      "schema_version": "transfer_link/1",
+      "id": "l3",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "out": "t-out",
+      "in": "missing"
+    }
+  ],
+  "expected": {
+    "realizations": [],
+    "open": [
+      {
+        "node": {
+          "origin": "t-in"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "qty": "1",
+        "acquired_at": "2026-01-02T12:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "unknown_basis",
+        "severity": "error",
+        "at": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "1"
+      },
+      {
+        "kind": "left_tracking",
+        "severity": "warning",
+        "at": "t-out",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "1"
+      },
+      {
+        "kind": "unknown_basis",
+        "severity": "error",
+        "at": "t-in",
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "qty": "1"
+      },
+      {
+        "kind": "conflicting_links",
+        "severity": "error",
+        "at": "l1"
+      },
+      {
+        "kind": "conflicting_links",
+        "severity": "error",
+        "at": "l2"
+      },
+      {
+        "kind": "invalid_link",
+        "severity": "error",
+        "at": "l3"
+      }
+    ]
+  }
+}
