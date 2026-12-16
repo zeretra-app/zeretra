@@ -1,0 +1,195 @@
+{
+  "description": "A Spec ID spend that needs a choice and has no selection is pending: the scope blocks, and so does any scope it feeds.",
+  "book": {
+    "method": "spec_id",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "200.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "transfer_out/1",
+      "id": "t1",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "1"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "t2",
+      "occurred_at": "2026-01-05T01:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "asset": "XYZ",
+      "qty": "1"
+    },
+    {
+      "schema_version": "transfer_link/1",
+      "id": "l1",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "manual",
+      "out": "t1",
+      "in": "t2"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "200.00",
+        "proceeds": "200.00",
+        "basis": "200.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "200.00",
+            "cost": "200.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "700.00",
+        "cost": "700.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "cost": "100.00",
+        "acquired_at": "2026-01-04T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "pending_selection",
+        "severity": "error",
+        "at": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        }
+      },
+      {
+        "kind": "blocked_upstream",
+        "severity": "error",
+        "at": "t2",
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        }
+      }
+    ]
+  }
+}

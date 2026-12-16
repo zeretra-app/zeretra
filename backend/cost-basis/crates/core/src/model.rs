@@ -17,6 +17,9 @@ pub enum Method {
     Hifo,
     /// A moving-average pool per scope (§8.1).
     Avg,
+    /// The origins a `LotSelect` names, each origin's nodes oldest first (§8.2). No fallback,
+    /// except in the reporting currency, where the choice can't change any value: FIFO.
+    SpecId,
 }
 
 /// A book (§10). This slice has one method for every scope and the neutral regime only; method
@@ -143,6 +146,13 @@ pub enum DiagnosticKind {
     BlockedUpstream,
     /// A planner produced an invalid plan; the event wasn't applied (§10).
     RegimeViolation,
+    /// Spec ID: a spend that needs a choice has no selection. Blocks the scope.
+    PendingSelection,
+    /// Spec ID: a selection that can't be applied. Blocks the scope, except in the reporting
+    /// currency (a warning there: FIFO is used).
+    InvalidSelection,
+    /// Spec ID: several selections name one spend. None of them is used.
+    ConflictingSelections,
 }
 
 impl DiagnosticKind {
@@ -157,12 +167,21 @@ impl DiagnosticKind {
             Self::HifoUnknownBasis => "hifo_unknown_basis",
             Self::BlockedUpstream => "blocked_upstream",
             Self::RegimeViolation => "regime_violation",
+            Self::PendingSelection => "pending_selection",
+            Self::InvalidSelection => "invalid_selection",
+            Self::ConflictingSelections => "conflicting_selections",
         }
     }
 
-    /// Whether the diagnostic blocks its scope from its event onward.
+    /// Whether the kind can block its scope from its event onward.
     pub fn blocks(self) -> bool {
-        matches!(self, Self::HifoUnknownBasis | Self::BlockedUpstream)
+        matches!(
+            self,
+            Self::HifoUnknownBasis
+                | Self::BlockedUpstream
+                | Self::PendingSelection
+                | Self::InvalidSelection
+        )
     }
 }
 
@@ -175,6 +194,13 @@ pub struct Diagnostic {
     pub scope: Option<Scope>,
     /// Base units of the scope's asset, when a quantity is involved.
     pub qty: Option<BigInt>,
+}
+
+impl Diagnostic {
+    /// Whether this diagnostic blocked its scope: a blocking kind raised as an error.
+    pub fn blocks(&self) -> bool {
+        self.kind.blocks() && self.severity == Severity::Error && self.scope.is_some()
+    }
 }
 
 /// The result of a computation (§15). Realizations and diagnostics are in fold order; open

@@ -4,6 +4,7 @@
     "exchange/1": { "schema": "exchange/1.schema.json", "arrives": "0.0.0" },
     "transfer_in/1": { "schema": "transfer_in/1.schema.json", "arrives": "0.0.0" },
     "transfer_out/1": { "schema": "transfer_out/1.schema.json", "arrives": "0.0.0" },
-    "transfer_link/1": { "schema": "transfer_link/1.schema.json", "arrives": "0.0.0" }
+    "transfer_link/1": { "schema": "transfer_link/1.schema.json", "arrives": "0.0.0" },
+    "lot_select/1": { "schema": "lot_select/1.schema.json", "arrives": "0.1.0" }
   }
 }

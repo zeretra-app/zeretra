@@ -6,11 +6,20 @@ use proptest::prelude::*;
 use std::collections::BTreeMap;
 use zeretra_cost_basis_core::{
     AccountId, Amount, AssetId, BigInt, BigRational, Body, Book, ComputeRequest, ComputeResult,
-    Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, Method, Scope, Timestamp,
-    Transfer, compute,
+    Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, Method, Scope, Selected,
+    Timestamp, Transfer, compute,
 };
 
-const METHODS: [Method; 4] = [Method::Fifo, Method::Lifo, Method::Hifo, Method::Avg];
+const METHODS: [Method; 5] = [
+    Method::Fifo,
+    Method::Lifo,
+    Method::Hifo,
+    Method::Avg,
+    Method::SpecId,
+];
+
+/// The methods that never wait for input: Spec ID without selections blocks.
+const AUTOMATIC: [Method; 4] = [Method::Fifo, Method::Lifo, Method::Hifo, Method::Avg];
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -238,6 +247,108 @@ fn method() -> impl Strategy<Value = Method> {
     prop::sample::select(METHODS.to_vec())
 }
 
+fn automatic() -> impl Strategy<Value = Method> {
+    prop::sample::select(AUTOMATIC.to_vec())
+}
+
+fn select(i: usize, spend: &str, entries: &[(AssetId, String, Decimal)]) -> Fact {
+    fact(
+        i,
+        "s",
+        Body::LotSelect {
+            spend: id(spend.to_owned()),
+            selections: entries
+                .iter()
+                .map(|(asset, origin, qty)| Selected {
+                    asset: asset.clone(),
+                    origin: id(origin.clone()),
+                    qty: qty.clone(),
+                })
+                .collect(),
+        },
+    )
+}
+
+/// Selections that make Spec ID take exactly what FIFO takes, for histories of funds, buys and
+/// sells (in order, so oldest is first-created). Lots are tracked per account as a FIFO queue
+/// of (origin, units left).
+fn fifo_selections(ops: &[Op]) -> Vec<Fact> {
+    let mut lots: BTreeMap<usize, Vec<(String, u64)>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        match *op {
+            Op::Buy { acct, units, .. } => lots
+                .entry(acct)
+                .or_default()
+                .push((format!("f{i:03}"), units)),
+            Op::Sell { acct, units, .. } => {
+                let queue = lots.entry(acct).or_default();
+                let mut left = units;
+                let mut entries = Vec::new();
+                for (origin, open) in queue.iter_mut() {
+                    if left == 0 {
+                        break;
+                    }
+                    let take = left.min(*open);
+                    if take > 0 {
+                        entries.push((xyz(), origin.clone(), whole(take)));
+                        *open -= take;
+                        left -= take;
+                    }
+                }
+                if !entries.is_empty() {
+                    // Reversed: the order of entries must not matter (§8.2).
+                    entries.reverse();
+                    out.push(select(i, &format!("f{i:03}"), &entries));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Selections for every reporting-currency spend (each buy), taking from the funding lots in an
+/// order chosen by `seed` rather than FIFO's.
+fn usd_selections(ops: &[Op], seed: u64) -> Vec<Fact> {
+    let mut lots: BTreeMap<usize, Vec<(String, u64)>> = BTreeMap::new();
+    let mut state = seed | 1;
+    let mut out = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        match *op {
+            Op::Fund { acct, cents } => lots
+                .entry(acct)
+                .or_default()
+                .push((format!("f{i:03}"), cents)),
+            Op::Buy {
+                acct,
+                units,
+                cents_each,
+            } => {
+                let queue = lots.entry(acct).or_default();
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let turn = (state % queue.len().max(1) as u64) as usize;
+                queue.rotate_left(turn);
+                let mut left = units * cents_each;
+                let mut entries = Vec::new();
+                for (origin, open) in queue.iter_mut() {
+                    let take = left.min(*open);
+                    if take > 0 {
+                        entries.push((usd(), origin.clone(), cents(take)));
+                        *open -= take;
+                        left -= take;
+                    }
+                }
+                out.push(select(i, &format!("f{i:03}"), &entries));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Each scope's balance by a plain fold: arrivals add, spends take what's there (a shortfall
 /// leaves zero). Valid because generated facts are already in order.
 fn balances(ops: &[Op]) -> BTreeMap<Scope, i128> {
@@ -397,7 +508,7 @@ proptest! {
     /// With every cost known and nothing leaving tracking, cost is neither created nor lost:
     /// what's open plus what was realized equals what came in.
     #[test]
-    fn cost_is_conserved(ops in history(None, false, true), method in method()) {
+    fn cost_is_conserved(ops in history(None, false, true), method in automatic()) {
         let ops = feasible(ops);
         let result = run(method, facts(&ops));
         prop_assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
@@ -447,6 +558,44 @@ proptest! {
             let qty: BigInt = r.edges.iter().map(|e| e.qty.clone()).sum();
             prop_assert_eq!(qty, r.qty);
         }
+    }
+
+    /// Spec ID with selections that name what FIFO would take gives FIFO's result exactly, IDs
+    /// included: selections reach the right nodes, and their entries' order doesn't matter.
+    #[test]
+    fn spec_id_choosing_fifo_is_fifo(ops in history(None, false, false)) {
+        let ops: Vec<Op> = feasible(ops.into_iter().filter(|o| matches!(o, Op::Fund { .. } | Op::Buy { .. } | Op::Sell { .. })).collect());
+        let mut with = facts(&ops);
+        with.extend(fifo_selections(&ops));
+        let spec = run(Method::SpecId, with);
+        prop_assert!(spec.diagnostics.is_empty(), "{:?}", spec.diagnostics);
+        prop_assert_eq!(spec, run(Method::Fifo, facts(&ops)));
+    }
+
+    /// The reporting currency's lots can be chosen in any order without changing any value
+    /// (the reason it may default to FIFO in Spec ID books).
+    #[test]
+    fn reporting_currency_choice_changes_no_value(ops in history(None, false, false), seed in any::<u64>()) {
+        let ops: Vec<Op> = feasible(ops.into_iter().filter(|o| matches!(o, Op::Fund { .. } | Op::Buy { .. })).collect());
+        let values = |r: ComputeResult| {
+            let realized: Vec<_> = r
+                .realizations
+                .into_iter()
+                .map(|x| (x.event, x.qty, x.proceeds, x.basis, x.gain))
+                .collect();
+            let mut open: BTreeMap<Scope, (BigInt, BigRational)> = BTreeMap::new();
+            for o in r.open {
+                let e = open.entry(o.scope).or_insert((BigInt::from(0), BigRational::from_integer(0.into())));
+                e.0 += o.qty;
+                e.1 += o.cost.unwrap().exact;
+            }
+            (realized, open, r.diagnostics)
+        };
+        let mut with = facts(&ops);
+        with.extend(usd_selections(&ops, seed));
+        let chosen = run(Method::SpecId, with);
+        prop_assert!(chosen.diagnostics.is_empty(), "{:?}", chosen.diagnostics);
+        prop_assert_eq!(values(chosen), values(run(Method::SpecId, facts(&ops))));
     }
 
     /// HIFO blocks only after something made a non-reporting cost unknown.

@@ -1,0 +1,383 @@
+{
+  "description": "Transfers and fees choose lots too: a LotSelect names origins per asset the fact spends, and the chosen lots move with their basis.",
+  "book": {
+    "method": "spec_id",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    },
+    {
+      "id": "BNB",
+      "scale": 8
+    },
+    {
+      "id": "ETH",
+      "scale": 8
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "b1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "10.00"
+      },
+      "get": {
+        "asset": "BNB",
+        "qty": "1"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "b2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "30.00"
+      },
+      "get": {
+        "asset": "BNB",
+        "qty": "1"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "a1",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "a2",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "300.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "transfer_out/1",
+      "id": "t1",
+      "occurred_at": "2026-01-06T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "4"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "t2",
+      "occurred_at": "2026-01-06T01:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "asset": "XYZ",
+      "qty": "4"
+    },
+    {
+      "schema_version": "transfer_link/1",
+      "id": "l1",
+      "occurred_at": "2026-01-06T00:00:00.000000Z",
+      "source": "manual",
+      "out": "t1",
+      "in": "t2"
+    },
+    {
+      "schema_version": "lot_select/1",
+      "id": "st1",
+      "occurred_at": "2026-01-06T12:00:00.000000Z",
+      "source": "user",
+      "spend": "t1",
+      "selections": [
+        {
+          "asset": "XYZ",
+          "origin": "a2",
+          "qty": "4"
+        }
+      ]
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-01-07T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "get": {
+        "asset": "ETH",
+        "qty": "1"
+      },
+      "kind": "trade",
+      "fee": {
+        "asset": "BNB",
+        "qty": "0.5"
+      },
+      "valuation": {
+        "asset": "USD",
+        "qty": "200.00"
+      }
+    },
+    {
+      "schema_version": "lot_select/1",
+      "id": "s3",
+      "occurred_at": "2026-01-07T12:00:00.000000Z",
+      "source": "user",
+      "spend": "f3",
+      "selections": [
+        {
+          "asset": "BNB",
+          "origin": "b2",
+          "qty": "0.5"
+        },
+        {
+          "asset": "XYZ",
+          "origin": "a1",
+          "qty": "5"
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "b1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "10.00",
+        "proceeds": "10.00",
+        "basis": "10.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "10.00",
+            "cost": "10.00"
+          }
+        ]
+      },
+      {
+        "event": "b2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "30.00",
+        "proceeds": "30.00",
+        "basis": "30.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "b1"
+            },
+            "qty": "30.00",
+            "cost": "30.00"
+          }
+        ]
+      },
+      {
+        "event": "a1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "b2"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "a2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "300.00",
+        "proceeds": "300.00",
+        "basis": "300.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "a1"
+            },
+            "qty": "300.00",
+            "cost": "300.00"
+          }
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "5",
+        "proceeds": "200.00",
+        "basis": "50.00",
+        "gain": "150.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "a1"
+            },
+            "qty": "5",
+            "cost": "50.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "b1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "BNB"
+        },
+        "qty": "1.00000000",
+        "cost": "10.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "b2",
+          "event": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "BNB"
+        },
+        "qty": "0.50000000",
+        "cost": "15.00",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "ETH"
+        },
+        "qty": "1.00000000",
+        "cost": "215.00",
+        "acquired_at": "2026-01-07T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f0",
+          "event": "a2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "560.00",
+        "cost": "560.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "a1",
+          "event": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "5",
+        "cost": "50.00",
+        "acquired_at": "2026-01-04T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "a2",
+          "event": "t1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "6",
+        "cost": "180.00",
+        "acquired_at": "2026-01-05T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "a2",
+          "event": "t2"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "qty": "4",
+        "cost": "120.00",
+        "acquired_at": "2026-01-05T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": []
+  }
+}

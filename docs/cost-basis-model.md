@@ -2,7 +2,7 @@
 
 > Status: **draft for review** (2026-12-16). Captures the cost-basis engine model as settled in discussion. Written fresh: it doesn't build on v1 or on `redesign.md`. Items marked **Open** aren't decided.
 >
-> **Implemented so far** (`backend/cost-basis/crates/core`): the fold for `exchange/1` and the transfer kinds, with FIFO, LIFO, HIFO and AVG, the neutral planners, the diagnostics they raise, and output rounding. Not yet: Spec ID and every other fact kind, elections and method changes, checkpoints and resume, look-ahead, the full graph output, and `as_of`/`known_as_of`.
+> **Implemented so far** (`backend/cost-basis/crates/core`): the fold for `exchange/1` and the transfer kinds, and `lot_select/1`, with FIFO, LIFO, HIFO, AVG and Spec ID, the neutral planners, the diagnostics they raise, and output rounding. Not yet: every other fact kind, elections and method changes, checkpoints and resume, look-ahead, the full graph output, and `as_of`/`known_as_of`.
 
 ## 1. What the engine is
 
@@ -110,7 +110,7 @@ Common fields of every fact: `id`, `schema_version` (the kind and its version, e
 | `Slash { scope, qty }` | Loss of staked tokens. |
 | `Rebase { scope, delta, source: balance_diff \| declared }` | A balance change from a rebasing token. |
 | `Reorganization { from, outputs: [(asset, ratio, basis_fraction)], cash? }` | Split, reverse split, merger, token migration, spin-off, boot. |
-| `LotSelect { disposal, selections: [(origin, qty)] }` | A Spec ID choice. |
+| `LotSelect { spend, selections: [(asset, origin, qty)] }` | A Spec ID choice for one spending fact (an `Exchange` or a `TransferOut`), per asset it spends. |
 | `MethodElection { scope, method, from_period }` | The method in force. |
 | `FilingElection { regime@version, period }` | Which regime book is the filing book. |
 | `ReportingCurrency { currency, from_period }` | An election, like the method. |
@@ -265,10 +265,13 @@ A method is a **matcher** (which nodes, how much) plus a **coster** (what basis 
 
 ### 8.2 Spec ID
 
-- **Selections reference origins.** The engine resolves each origin through lineage to its open node(s) in the disposal's scope.
-- **Several open nodes with the same origin in one scope** (e.g. after a transfer away and back) are treated as **one selectable pool for that origin, consumed oldest node first**.
-- **No fallback method.** A disposal with no selection (or an incomplete one) is **pending**. Suggesting selections is Smart Spec ID's job: it proposes `LotSelect` facts, and the user accepts them.
-- **Validation:** selected quantities sum to the disposal's quantity; each origin resolves to open quantity in scope; nothing is over-selected; each origin appears once (duplicates are merged).
+- **Every spend chooses, not only disposals.** Sales, swaps, transfers out, wraps and fees all decide which lots move, and that decides later gains, so each needs a selection. One `LotSelect` names the spending fact and gives entries per asset it spends: a swap's give side and a fee in a third asset are two scopes, and after a wrap one origin can exist in two assets. Writing selections for routine spends is a declared auto-accept rule's job (`source: auto, rule@version`, §12), not the engine's.
+- **Selections reference origins.** The engine resolves each origin through lineage to its open node(s) in the spend's scope.
+- **Several open nodes with the same origin in one scope** (e.g. after a transfer away and back) are treated as **one selectable pool for that origin, consumed oldest node first**. Across origins, the chosen nodes are consumed in FIFO order, so edges come out in a fixed order. When the give side and a fee share an asset, one selection covers both, and the give side takes the first part of the chosen nodes in that order.
+- **A spend needs no selection when there's no choice:** it takes everything open (any excess is a shortfall), or every open node has one origin. A selection given anyway is still validated.
+- **No fallback method.** A spend that needs a choice and has no selection is **pending**. Suggesting selections is Smart Spec ID's job: it proposes `LotSelect` facts, and the user accepts them.
+- **The one exception is the reporting currency:** with no selection, its spends go FIFO. Its basis is its quantity and its gain is 0, so which lots are chosen can't change any value, only node IDs (a property test holds the engine to this). An invalid selection there is a warning and FIFO is used, never a block: blocking it would stop every purchase after it for a choice that changes nothing. The exception follows the book's reporting currency, not the asset: USD in a EUR book needs selections.
+- **Validation:** selected quantities sum to what the spend takes from open nodes (a shortfall can't be selected); each origin resolves to open quantity in scope; nothing is over-selected; each origin appears once (duplicates are merged). Every asset named must be one the spend spends from. **Two `LotSelect`s for one spend** conflict, and neither is used: a correction is a `Retract` of the old one, never "the latest wins".
 - **The order of entries within one selection doesn't affect the result.**
 - **Adding a selection to a past sale is a backdated fact.**
 
@@ -334,7 +337,8 @@ The engine finds problems and explains them. The data layer and UI decide how to
 | Kind | Severity | Behaviour |
 |---|---|---|
 | `pending_selection` (Spec ID) | error | **blocks** the scope from the disposal onward, and any scope it feeds through transfers |
-| `invalid_selection` | error | **blocks**, the same way |
+| `invalid_selection` | error; **warning** for the reporting currency | **blocks**, the same way (in the reporting currency: FIFO is used instead). Raised at the spend, per scope; a `LotSelect` naming a fact that doesn't spend gets it at itself, and blocks nothing |
+| `conflicting_selections` | error | at each `LotSelect` naming the same spend: none is used, so the spend's scopes needing a choice get `invalid_selection` |
 | `shortfall` (spend > open qty) | error; **warning** for the reporting currency | a shortfall node with unknown basis. The realization is partially computed; later results are provisional |
 | `unknown_basis` (dangling in, missing basis fraction, `Adjustment`) | error | non-blocking. Every realization touching it is incomplete. **Never raised for the reporting currency,** whose basis is always its quantity |
 | `missing_price` | error, in books that need the value | non-blocking. The affected value is unknown |
@@ -506,36 +510,7 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
 | 36 | A linked transfer arriving short carries all its basis; arriving long, the excess has unknown basis (§9) | the shortfall in transit is a network fee, part of the cost of what arrived; extra quantity with no known source must not get an invented basis | treating the difference as a disposal; spreading basis over the excess |
 | 37 | The neutral regime rounds half to even | unbiased over many rows; regimes override it | half up (biased); truncation |
 | 38 | Quantities with more decimals than their asset's scale make the whole input refused | quantity flow can't be represented exactly, and partial results from input the engine can't represent are never produced (§3.3) | rounding the quantity (invents a difference); a per-fact diagnostic (the scope's quantity flow would be unknown anyway) |
-
-## 20. Open questions
-
-1. ~~The canonical encoding for hashing (D3).~~ Resolved: a strict RFC 8785 profile, `c1`, with SHA-256 (§3.1). Facts are stored as their canonical bytes (§3.2).
-2. ~~gRPC or HTTP/JSON for the engine API.~~ Resolved: the engine is reached only through the bus ([`architecture.md`](architecture.md) §3, §7).
-3. Periodic average cost: needed, and when?
-4. Which regime to build first (a product decision).
-5. DeFi positions beyond wrapping.
-6. The rate of the fold before arithmetic gets slow (see §21), and whether exact ratios hold up for AVG.
-7. `left_tracking` on a dangling transfer out of the reporting currency (a withdrawal to a bank): the spec raises it like any other, which may be noise for fiat. Keep, lower to info, or drop for the reporting currency?
-8. "Later results are provisional" after a shortfall (§11) isn't marked yet: realizations touching the shortfall are flagged `incomplete`, others aren't flagged. Does anything need the broader mark?
-
-## 21. Measurements before relying on assumptions
-
-- **Fold cost per fact,** by method, on realistic histories (a DCA buyer, an active trader, a long AVG history). It sets the real cost of a recompute from zero.
-- **AVG denominator growth** over long random histories. If it's unbounded in practice, switching to high-precision decimal is a versioned engine decision.
-- **Node volume** with daily income and reporting-currency lots.
-- **Fact loading and transfer cost,** compared with compute. The likely bottleneck is I/O, not the fold.
-
-## 22. Testing
-
-- **Golden vectors** per method and per edge case (R4), run against every implementation.
-- **Properties:**
-  - determinism (the same input gives the same output and IDs)
-  - conservation (quantity and cost at every spend)
-  - the reporting currency's gain is always 0
-  - every method gives the same result when all intakes share one unit cost
-  - the order of entries within a Spec ID selection doesn't matter
-  - resume equals full (§14.5)
-  - AVG → lot-based conserves Q and C
-- **Differential tests** against any other implementation the engine replaces or is ported to.
-
-**In place** (`crates/core/tests/properties.rs`, over random histories with every method): determinism under any input order, the reporting currency's zero gain, quantity conservation per scope, cost conservation (open + realized = what came in), methods agreeing at one unit cost, rounded edges summing to the rounded basis, and HIFO blocking only after an unknown cost. The Spec ID, resume and AVG → lot-based properties wait for those features.
+| 39 | Spec ID needs a selection for every spend that has a choice, not only disposals | transfers, wraps and fees decide which lots move, and so later gains; the convenience of not writing selections belongs in auto-accept rules that write facts, where it's visible and retractable | selections for disposals only, with FIFO for other spends (a hidden fallback that silently decides what moves between accounts) |
+| 40 | In Spec ID books the reporting currency goes FIFO when it has no selection, and an invalid selection there warns instead of blocking | no value can depend on which reporting-currency lots are spent (basis = quantity, gain = 0), so requiring a choice would only block every purchase; a property test checks the claim | requiring selections for it too (a selection for every purchase, or a blocked book) |
+| 41 | `LotSelect` names a spend and gives entries per asset; two for one spend conflict | one fact can spend from two scopes, and one origin can exist in two assets; "latest wins" would need an order over selections that `Retract` gives explicitly | origin-only entries (ambiguous after a wrap or with a third-asset fee); one selection per scope (more facts for one choice); the latest selection winning |
+| 42 | No selection is needed when the spend takes everything open or one origin holds it all | there's nothing to choose, so a selection would only be noise; the same rule decides when HIFO needs known costs | requiring a selection whenever lots are spent |

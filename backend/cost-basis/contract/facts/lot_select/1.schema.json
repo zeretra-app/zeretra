@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:lot_select:1",
+  "title": "lot_select/1",
+  "description": "A Spec ID choice: which origins one spending fact consumes, per asset it spends (docs/cost-basis-model.md §8.2). Only Spec ID books read it.",
+  "type": "object",
+  "properties": {
+    "schema_version": { "const": "lot_select/1" },
+    "id": { "$ref": "urn:zeretra:facts:common#/$defs/fact_id" },
+    "occurred_at": { "$ref": "urn:zeretra:facts:common#/$defs/timestamp" },
+    "source": { "$ref": "urn:zeretra:facts:common#/$defs/source" },
+    "source_sequence": { "$ref": "urn:zeretra:facts:common#/$defs/sequence" },
+    "spend": {
+      "description": "The spending fact (an exchange or a transfer_out) the choice is for.",
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "selections": {
+      "description": "In any order; entries for the same asset and origin are merged.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "asset": {
+            "description": "The asset spent: one fact can spend from two scopes (a give side and a fee), and one origin can exist in two assets (after a wrap).",
+            "$ref": "urn:zeretra:facts:common#/$defs/asset"
+          },
+          "origin": {
+            "description": "The fact ID of the origin to consume, never a node ID (R1).",
+            "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+          },
+          "qty": { "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity" }
+        },
+        "required": ["asset", "origin", "qty"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["schema_version", "id", "occurred_at", "source", "spend", "selections"],
+  "additionalProperties": false
+}

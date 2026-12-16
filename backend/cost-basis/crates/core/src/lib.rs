@@ -15,10 +15,11 @@ mod order;
 mod output;
 mod plan;
 mod planner;
+mod selection;
 
 pub use fact::{
-    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, Sequence,
-    Timestamp, Transfer,
+    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, Selected,
+    Sequence, Timestamp, Transfer,
 };
 pub use model::{
     Book, ComputeRequest, ComputeResult, Diagnostic, DiagnosticKind, Edge, Holding, InputError,
@@ -50,9 +51,14 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         blocked: BTreeSet::new(),
         transit: BTreeMap::new(),
     };
+    let selections = match request.book.method {
+        Method::SpecId => selection::selections(&facts, &request.assets),
+        _ => selection::Selections::default(),
+    };
     let ctx = planner::Ctx {
         facts: &facts,
         links: &links,
+        selections: &selections,
     };
     let mut realizations = Vec::new();
     let mut diagnostics = Vec::new();
@@ -139,6 +145,11 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
             }
             Body::TransferIn(t) | Body::TransferOut(t) => check(&t.asset, Some(&t.qty)),
             Body::TransferLink { .. } => {}
+            Body::LotSelect { selections, .. } => {
+                for s in selections {
+                    check(&s.asset, Some(&s.qty));
+                }
+            }
         }
     }
     if errors.is_empty() {

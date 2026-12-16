@@ -1,0 +1,701 @@
+{
+  "description": "A selection must name open origins adding up to what's taken (duplicates merge); one that doesn't, or a second selection for the same spend, blocks the scope.",
+  "book": {
+    "method": "spec_id",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "1-fund",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "1-a",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "50.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "1-b",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "1-s",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "6"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "120.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "lot_select/1",
+      "id": "1-sel1",
+      "occurred_at": "2026-01-04T12:00:00.000000Z",
+      "source": "user",
+      "spend": "1-s",
+      "selections": [
+        {
+          "asset": "XYZ",
+          "origin": "1-a",
+          "qty": "5"
+        }
+      ]
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "2-fund",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "2-a",
+      "occurred_at": "2026-01-06T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "give": {
+        "asset": "USD",
+        "qty": "50.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "2-b",
+      "occurred_at": "2026-01-07T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "2-s",
+      "occurred_at": "2026-01-08T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "give": {
+        "asset": "XYZ",
+        "qty": "3"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "60.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "lot_select/1",
+      "id": "2-sel1",
+      "occurred_at": "2026-01-08T12:00:00.000000Z",
+      "source": "user",
+      "spend": "2-s",
+      "selections": [
+        {
+          "asset": "XYZ",
+          "origin": "2-a",
+          "qty": "2"
+        },
+        {
+          "asset": "XYZ",
+          "origin": "2-a",
+          "qty": "1"
+        }
+      ]
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "3-fund",
+      "occurred_at": "2026-01-09T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-3",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "3-a",
+      "occurred_at": "2026-01-10T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-3",
+      "give": {
+        "asset": "USD",
+        "qty": "50.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "3-b",
+      "occurred_at": "2026-01-11T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-3",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "3-s",
+      "occurred_at": "2026-01-12T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-3",
+      "give": {
+        "asset": "XYZ",
+        "qty": "8"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "160.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "lot_select/1",
+      "id": "3-sel1",
+      "occurred_at": "2026-01-12T12:00:00.000000Z",
+      "source": "user",
+      "spend": "3-s",
+      "selections": [
+        {
+          "asset": "XYZ",
+          "origin": "3-a",
+          "qty": "6"
+        },
+        {
+          "asset": "XYZ",
+          "origin": "3-b",
+          "qty": "2"
+        }
+      ]
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "4-fund",
+      "occurred_at": "2026-01-13T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-4",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "4-a",
+      "occurred_at": "2026-01-14T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-4",
+      "give": {
+        "asset": "USD",
+        "qty": "50.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "4-b",
+      "occurred_at": "2026-01-15T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-4",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "4-s",
+      "occurred_at": "2026-01-16T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-4",
+      "give": {
+        "asset": "XYZ",
+        "qty": "3"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "60.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "lot_select/1",
+      "id": "4-sel1",
+      "occurred_at": "2026-01-16T12:00:00.000000Z",
+      "source": "user",
+      "spend": "4-s",
+      "selections": [
+        {
+          "asset": "XYZ",
+          "origin": "4-a",
+          "qty": "3"
+        }
+      ]
+    },
+    {
+      "schema_version": "lot_select/1",
+      "id": "4-sel2",
+      "occurred_at": "2026-01-16T12:00:00.000000Z",
+      "source": "user",
+      "spend": "4-s",
+      "selections": [
+        {
+          "asset": "XYZ",
+          "origin": "4-b",
+          "qty": "3"
+        }
+      ]
+    },
+    {
+      "schema_version": "lot_select/1",
+      "id": "orphan",
+      "occurred_at": "2026-01-20T12:00:00.000000Z",
+      "source": "user",
+      "spend": "missing",
+      "selections": [
+        {
+          "asset": "XYZ",
+          "origin": "1-a",
+          "qty": "1"
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "1-a",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "50.00",
+        "proceeds": "50.00",
+        "basis": "50.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "1-fund"
+            },
+            "qty": "50.00",
+            "cost": "50.00"
+          }
+        ]
+      },
+      {
+        "event": "1-b",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "1-fund",
+              "event": "1-a"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "2-a",
+        "scope": {
+          "account": "acct-2",
+          "asset": "USD"
+        },
+        "qty": "50.00",
+        "proceeds": "50.00",
+        "basis": "50.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "2-fund"
+            },
+            "qty": "50.00",
+            "cost": "50.00"
+          }
+        ]
+      },
+      {
+        "event": "2-b",
+        "scope": {
+          "account": "acct-2",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "2-fund",
+              "event": "2-a"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "2-s",
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "qty": "3",
+        "proceeds": "60.00",
+        "basis": "30.00",
+        "gain": "30.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "2-a"
+            },
+            "qty": "3",
+            "cost": "30.00"
+          }
+        ]
+      },
+      {
+        "event": "3-a",
+        "scope": {
+          "account": "acct-3",
+          "asset": "USD"
+        },
+        "qty": "50.00",
+        "proceeds": "50.00",
+        "basis": "50.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "3-fund"
+            },
+            "qty": "50.00",
+            "cost": "50.00"
+          }
+        ]
+      },
+      {
+        "event": "3-b",
+        "scope": {
+          "account": "acct-3",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "3-fund",
+              "event": "3-a"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "4-a",
+        "scope": {
+          "account": "acct-4",
+          "asset": "USD"
+        },
+        "qty": "50.00",
+        "proceeds": "50.00",
+        "basis": "50.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "4-fund"
+            },
+            "qty": "50.00",
+            "cost": "50.00"
+          }
+        ]
+      },
+      {
+        "event": "4-b",
+        "scope": {
+          "account": "acct-4",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "4-fund",
+              "event": "4-a"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "1-fund",
+          "event": "1-b"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "850.00",
+        "cost": "850.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "1-s"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "120.00",
+        "cost": "120.00",
+        "acquired_at": "2026-01-04T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "2-fund",
+          "event": "2-b"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "USD"
+        },
+        "qty": "850.00",
+        "cost": "850.00",
+        "acquired_at": "2026-01-05T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "2-s"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "USD"
+        },
+        "qty": "60.00",
+        "cost": "60.00",
+        "acquired_at": "2026-01-08T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "2-a",
+          "event": "2-s"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "qty": "2",
+        "cost": "20.00",
+        "acquired_at": "2026-01-06T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "2-b"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "qty": "5",
+        "cost": "100.00",
+        "acquired_at": "2026-01-07T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "3-fund",
+          "event": "3-b"
+        },
+        "scope": {
+          "account": "acct-3",
+          "asset": "USD"
+        },
+        "qty": "850.00",
+        "cost": "850.00",
+        "acquired_at": "2026-01-09T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "3-s"
+        },
+        "scope": {
+          "account": "acct-3",
+          "asset": "USD"
+        },
+        "qty": "160.00",
+        "cost": "160.00",
+        "acquired_at": "2026-01-12T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "4-fund",
+          "event": "4-b"
+        },
+        "scope": {
+          "account": "acct-4",
+          "asset": "USD"
+        },
+        "qty": "850.00",
+        "cost": "850.00",
+        "acquired_at": "2026-01-13T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "4-s"
+        },
+        "scope": {
+          "account": "acct-4",
+          "asset": "USD"
+        },
+        "qty": "60.00",
+        "cost": "60.00",
+        "acquired_at": "2026-01-16T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "invalid_selection",
+        "severity": "error",
+        "at": "1-s",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        }
+      },
+      {
+        "kind": "invalid_selection",
+        "severity": "error",
+        "at": "3-s",
+        "scope": {
+          "account": "acct-3",
+          "asset": "XYZ"
+        }
+      },
+      {
+        "kind": "invalid_selection",
+        "severity": "error",
+        "at": "4-s",
+        "scope": {
+          "account": "acct-4",
+          "asset": "XYZ"
+        }
+      },
+      {
+        "kind": "conflicting_selections",
+        "severity": "error",
+        "at": "4-sel1"
+      },
+      {
+        "kind": "conflicting_selections",
+        "severity": "error",
+        "at": "4-sel2"
+      },
+      {
+        "kind": "invalid_selection",
+        "severity": "error",
+        "at": "orphan"
+      }
+    ]
+  }
+}

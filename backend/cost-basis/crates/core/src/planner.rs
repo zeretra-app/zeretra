@@ -17,17 +17,19 @@ use crate::model::{Diagnostic, DiagnosticKind, Method, NodeId, Origin, Scope, Se
 use crate::number::{apportion, to_units, units_value};
 use crate::order::Links;
 use crate::plan::{
-    Create, Holdings, Plan, Realize, Route, Slice, Source, Spend, State, Transit, TransitOut,
+    Create, Holdings, Lot, Plan, Realize, Route, Slice, Source, Spend, State, Transit, TransitOut,
 };
+use crate::selection::Selections;
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{Signed, Zero};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct Ctx<'a> {
     pub facts: &'a BTreeMap<&'a FactId, &'a Fact>,
     pub links: &'a Links,
+    pub selections: &'a Selections,
 }
 
 /// One consumed part of a pick, in the order the matcher chose.
@@ -41,11 +43,16 @@ struct Part {
 pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
     let mut plan = Plan::default();
     match &fact.body {
-        Body::Exchange(x) => exchange(state, fact, x, &mut plan),
+        Body::Exchange(x) => exchange(state, ctx, fact, x, &mut plan),
         Body::TransferOut(t) => transfer_out(state, ctx, fact, t, &mut plan),
         Body::TransferIn(t) => transfer_in(state, ctx, fact, t, &mut plan),
         Body::TransferLink { .. } => {
             if let Some(problem) = ctx.links.problems.get(&fact.id) {
+                plan.diagnostics.push(problem.clone());
+            }
+        }
+        Body::LotSelect { .. } => {
+            if let Some(problem) = ctx.selections.problems.get(&fact.id) {
                 plan.diagnostics.push(problem.clone());
             }
         }
@@ -80,6 +87,7 @@ fn reporting_value(state: &State, qty: &BigInt) -> BigRational {
 /// blocked. Quantity beyond what's open becomes a shortfall part, with a diagnostic.
 fn pick(
     state: &State,
+    ctx: &Ctx<'_>,
     scope: &Scope,
     qty: &BigInt,
     fact: &Fact,
@@ -92,10 +100,10 @@ fn pick(
     let mut left = qty.clone();
     match state.holdings.get(scope) {
         Some(Holdings::Lots(lots)) => {
-            let mut order: Vec<_> = lots.iter().collect();
+            let mut order: Vec<(&Lot, BigInt)> = lots.iter().map(|l| (l, l.qty.clone())).collect();
             match state.method {
-                Method::Fifo => order.sort_by(|a, b| a.fifo_key().cmp(&b.fifo_key())),
-                Method::Lifo => order.sort_by(|a, b| b.fifo_key().cmp(&a.fifo_key())),
+                Method::Fifo => order.sort_by(|a, b| a.0.fifo_key().cmp(&b.0.fifo_key())),
+                Method::Lifo => order.sort_by(|a, b| b.0.fifo_key().cmp(&a.0.fifo_key())),
                 Method::Hifo => {
                     let open: BigInt = lots.iter().map(|l| &l.qty).sum();
                     if qty < &open && lots.iter().any(|l| l.cost.is_none()) {
@@ -114,17 +122,18 @@ fn pick(
                             .as_ref()
                             .map(|c| c / BigRational::from_integer(l.qty.clone()))
                     };
-                    order.sort_by(|a, b| {
+                    order.sort_by(|(a, _), (b, _)| {
                         (Reverse(unit(a)), a.fifo_key()).cmp(&(Reverse(unit(b)), b.fifo_key()))
                     });
                 }
+                Method::SpecId => order = spec_id(state, ctx, scope, qty, fact, plan, order)?,
                 Method::Avg => unreachable!("AVG scopes hold a pool"),
             }
-            for lot in order {
+            for (lot, limit) in order {
                 if left.is_zero() {
                     break;
                 }
-                let take = (&left).min(&lot.qty).clone();
+                let take = (&left).min(&limit).clone();
                 left -= &take;
                 parts.push(Part {
                     source: Source::Node(lot.id.clone()),
@@ -163,6 +172,81 @@ fn pick(
         });
     }
     Some(parts)
+}
+
+/// Spec ID's choice in a lot-based scope (§8.2): the lots to take from, oldest first, each with
+/// the most to take from it; or `None` when the scope blocks.
+///
+/// A choice is needed unless the spend takes everything open, or every open node has one origin.
+/// Without a needed choice the spend is pending; the reporting currency never is, and falls back
+/// to FIFO, because its choice can't change any value (basis is quantity, gain is 0).
+#[allow(clippy::too_many_arguments)]
+fn spec_id<'l>(
+    state: &State,
+    ctx: &Ctx<'_>,
+    scope: &Scope,
+    qty: &BigInt,
+    fact: &Fact,
+    plan: &mut Plan,
+    mut order: Vec<(&'l Lot, BigInt)>,
+) -> Option<Vec<(&'l Lot, BigInt)>> {
+    order.sort_by(|a, b| a.0.fifo_key().cmp(&b.0.fifo_key()));
+    let open: BigInt = order.iter().map(|(l, _)| &l.qty).sum();
+    let taken = qty.min(&open).clone();
+    let origins: BTreeSet<&Origin> = order.iter().map(|(l, _)| &l.id.origin).collect();
+    let needs_choice = taken < open && origins.len() > 1;
+    let reporting = state.is_reporting(scope);
+    let mut block = |kind| {
+        plan.block.push(scope.clone());
+        plan.diagnostics
+            .push(diagnostic(kind, Severity::Error, fact, scope));
+        None
+    };
+    let chosen = match ctx.selections.get(&fact.id, &scope.asset) {
+        None if needs_choice && !reporting => return block(DiagnosticKind::PendingSelection),
+        None => return Some(order),
+        Some(None) if needs_choice && !reporting => {
+            return block(DiagnosticKind::InvalidSelection);
+        }
+        Some(None) => return Some(order),
+        Some(Some(chosen)) => chosen,
+    };
+    // Each named origin must have that much open here, and together they must be what's taken
+    // from open nodes (a shortfall can't be selected).
+    let open_of = |origin: &FactId| -> BigInt {
+        order
+            .iter()
+            .filter(|(l, _)| l.id.origin == Origin::Fact(origin.clone()))
+            .map(|(l, _)| &l.qty)
+            .sum()
+    };
+    let total: BigInt = chosen.values().sum();
+    let valid = total == taken && chosen.iter().all(|(o, q)| q <= &open_of(o));
+    if !valid {
+        if reporting {
+            plan.diagnostics.push(diagnostic(
+                DiagnosticKind::InvalidSelection,
+                Severity::Warning,
+                fact,
+                scope,
+            ));
+            return Some(order);
+        }
+        return block(DiagnosticKind::InvalidSelection);
+    }
+    let mut left: BTreeMap<&FactId, BigInt> = chosen.iter().map(|(o, q)| (o, q.clone())).collect();
+    let mut picked = Vec::new();
+    for (lot, _) in order {
+        let Origin::Fact(origin) = &lot.id.origin else {
+            continue;
+        };
+        if let Some(rest) = left.get_mut(origin).filter(|r| r.is_positive()) {
+            let take = (&*rest).min(&lot.qty).clone();
+            *rest -= &take;
+            picked.push((lot, take));
+        }
+    }
+    Some(picked)
 }
 
 /// Lays `segments` (quantities with their routes, in order) over the picked parts: one spend per
@@ -257,7 +341,7 @@ fn carry(
     out
 }
 
-fn exchange(state: &State, fact: &Fact, x: &Exchange, plan: &mut Plan) {
+fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut Plan) {
     let rc = &state.reporting_currency;
     let scope = |asset: &AssetId| Scope {
         account: x.account.clone(),
@@ -335,7 +419,7 @@ fn exchange(state: &State, fact: &Fact, x: &Exchange, plan: &mut Plan) {
             (_, Some(r)) if &x.give.asset != rc => Route::Deduct(r),
             _ => Route::External,
         };
-        match pick(state, &give, &(&give_qty + &give_fee), fact, plan) {
+        match pick(state, ctx, &give, &(&give_qty + &give_fee), fact, plan) {
             Some(parts) => {
                 let r = plan.realize.len();
                 plan.realize.push(Realize {
@@ -357,7 +441,7 @@ fn exchange(state: &State, fact: &Fact, x: &Exchange, plan: &mut Plan) {
             None => fee_unknown = give_fee.is_positive(),
         }
         if let Some((fee_scope, fee_qty)) = &other_fee {
-            match pick(state, fee_scope, fee_qty, fact, plan) {
+            match pick(state, ctx, fee_scope, fee_qty, fact, plan) {
                 Some(parts) => {
                     let segments = vec![(fee_qty.clone(), fee_route(realization))];
                     plan.spends.extend(route(fee_scope, &parts, segments));
@@ -376,7 +460,7 @@ fn exchange(state: &State, fact: &Fact, x: &Exchange, plan: &mut Plan) {
     }
 
     // A wrap or migration: basis, date and origin carry over to the get asset (§9).
-    let Some(parts) = pick(state, &give, &(&give_qty + &give_fee), fact, plan) else {
+    let Some(parts) = pick(state, ctx, &give, &(&give_qty + &give_fee), fact, plan) else {
         if get_net.is_positive() && !get_blocked {
             plan.block.push(get.clone());
             plan.diagnostics.push(diagnostic(
@@ -437,7 +521,7 @@ fn exchange(state: &State, fact: &Fact, x: &Exchange, plan: &mut Plan) {
     }
     plan.spends.extend(spends);
     if let Some((fee_scope, fee_qty)) = &other_fee {
-        match pick(state, fee_scope, fee_qty, fact, plan) {
+        match pick(state, ctx, fee_scope, fee_qty, fact, plan) {
             Some(parts) => {
                 let segments = vec![(fee_qty.clone(), fee_route.clone())];
                 plan.spends.extend(route(fee_scope, &parts, segments));
@@ -459,7 +543,7 @@ fn transfer_out(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &
     let qty = units(state, &t.asset, &t.qty);
     let Some(into) = ctx.links.out_to_in.get(&fact.id) else {
         // Dangling: the nodes leave tracking (§9).
-        if let Some(parts) = pick(state, &scope, &qty, fact, plan) {
+        if let Some(parts) = pick(state, ctx, &scope, &qty, fact, plan) {
             plan.spends
                 .extend(route(&scope, &parts, vec![(qty.clone(), Route::External)]));
         }
@@ -477,7 +561,7 @@ fn transfer_out(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &
         unreachable!("links are validated");
     };
     let in_qty = units(state, &arriving.asset, &arriving.qty);
-    let Some(parts) = pick(state, &scope, &qty, fact, plan) else {
+    let Some(parts) = pick(state, ctx, &scope, &qty, fact, plan) else {
         plan.transit_out = Some(TransitOut::Blocked { into: into.clone() });
         return;
     };

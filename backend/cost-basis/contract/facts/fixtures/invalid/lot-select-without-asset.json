@@ -1,0 +1,18 @@
+{
+  "schema_version": "lot_select/1",
+  "id": "select:binance:acct-1:fill-200",
+  "occurred_at": "2026-02-01T00:00:00.000000Z",
+  "source": "user",
+  "spend": "binance:acct-1:fill-200",
+  "selections": [
+    {
+      "origin": "binance:acct-1:fill-123",
+      "qty": "0.25"
+    },
+    {
+      "asset": "BNB",
+      "origin": "binance:acct-1:fill-90",
+      "qty": "0.001"
+    }
+  ]
+}

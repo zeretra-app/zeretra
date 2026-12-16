@@ -14,7 +14,7 @@ One JSON file per case, grouped by topic (`fifo/`, `avg/`, `transfers/`, ...):
 | Field | Holds |
 |---|---|
 | `description` | what the case checks, in one sentence |
-| `book` | `method` (`fifo`, `lifo`, `hifo`, `avg`), `reporting_currency`, `regime` (`neutral`) |
+| `book` | `method` (`fifo`, `lifo`, `hifo`, `avg`, `spec_id`), `reporting_currency`, `regime` (`neutral`) |
 | `assets` | each asset's `id` and `scale` |
 | `facts` | the input facts, valid against the fact schemas, in any order (the engine orders them) |
 | `expected` | `realizations`, `open` and `diagnostics`, as below |

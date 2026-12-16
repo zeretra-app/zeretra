@@ -198,6 +198,19 @@ pub enum Body {
         out: FactId,
         into: FactId,
     },
+    /// A Spec ID choice for the spending fact `spend` (`lot_select/1`).
+    LotSelect {
+        spend: FactId,
+        selections: Vec<Selected>,
+    },
+}
+
+/// One entry of a Spec ID choice: take `qty` of `asset` from the nodes of `origin`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selected {
+    pub asset: AssetId,
+    pub origin: FactId,
+    pub qty: Decimal,
 }
 
 /// A fact: the common fields (§3) and its body.
@@ -218,6 +231,7 @@ impl Fact {
             Body::TransferIn(_) => "transfer_in/1",
             Body::TransferOut(_) => "transfer_out/1",
             Body::TransferLink { .. } => "transfer_link/1",
+            Body::LotSelect { .. } => "lot_select/1",
         }
     }
 }

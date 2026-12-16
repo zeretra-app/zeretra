@@ -30,5 +30,6 @@ encoder, whose conformance vectors are ledger's (`ledger/contract/encoding/`).
 
 ## Kinds so far
 
-`exchange/1`, `transfer_in/1`, `transfer_out/1`, `transfer_link/1`: what the first golden vector
-needs. The rest of the spec's facts follow as vectors need them.
+`exchange/1`, `transfer_in/1`, `transfer_out/1`, `transfer_link/1` (release `0.0.0`), and
+`lot_select/1` (release `0.1.0`: the engine reads it from `0.1.0`, writers emit it from `0.2.0`). The
+rest of the spec's facts follow as vectors need them.

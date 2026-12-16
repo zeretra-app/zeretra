@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use zeretra_cost_basis_core as core;
 use zeretra_cost_basis_core::{
     AccountId, Amount, AssetId, Body, ComputeResult, Decimal, Diagnostic, Exchange, ExchangeKind,
-    Fact, FactId, Holding, Money, NodeId, Origin, Scope, Sequence, Severity, Timestamp, Transfer,
+    Fact, FactId, Holding, Money, NodeId, Origin, Scope, Selected, Sequence, Severity, Timestamp,
+    Transfer,
 };
 
 /// Why a fact was refused.
@@ -37,6 +38,7 @@ pub const KINDS: &[&str] = &[
     "transfer_in/1",
     "transfer_out/1",
     "transfer_link/1",
+    "lot_select/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -62,6 +64,9 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             t.into_fact(kind == "transfer_in/1")
         }
         "transfer_link/1" => serde_json::from_value::<TransferLinkV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "lot_select/1" => serde_json::from_value::<LotSelectV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -274,13 +279,65 @@ impl TransferLinkV1 {
     }
 }
 
-/// Parses a method's name: `fifo`, `lifo`, `hifo` or `avg`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedV1 {
+    asset: String,
+    origin: String,
+    qty: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LotSelectV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    spend: String,
+    selections: Vec<SelectedV1>,
+}
+
+impl LotSelectV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        if self.selections.is_empty() {
+            return Err(FactError::Invalid("a lot_select needs a selection".into()));
+        }
+        let selections = self
+            .selections
+            .into_iter()
+            .map(|s| {
+                Ok(Selected {
+                    asset: asset(s.asset)?,
+                    origin: fact_id("origin", s.origin)?,
+                    qty: decimal(&s.qty)?,
+                })
+            })
+            .collect::<Result<_, FactError>>()?;
+        let body = Body::LotSelect {
+            spend: fact_id("spend", self.spend)?,
+            selections,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+/// Parses a method's name: `fifo`, `lifo`, `hifo`, `avg` or `spec_id`.
 pub fn method(name: &str) -> Option<core::Method> {
     Some(match name {
         "fifo" => core::Method::Fifo,
         "lifo" => core::Method::Lifo,
         "hifo" => core::Method::Hifo,
         "avg" => core::Method::Avg,
+        "spec_id" => core::Method::SpecId,
         _ => return None,
     })
 }
