@@ -11,6 +11,7 @@ pub(crate) fn result(
     state: &State,
     raws: Vec<RawRealization>,
     diagnostics: Vec<Diagnostic>,
+    checkpoint: crate::checkpoint::Checkpoint,
 ) -> ComputeResult {
     let scale = state.scale(&state.reporting_currency);
     let money = |exact: &BigRational| Money {
@@ -99,5 +100,6 @@ pub(crate) fn result(
         realizations,
         open,
         diagnostics,
+        checkpoint,
     }
 }

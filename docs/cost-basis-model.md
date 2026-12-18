@@ -2,7 +2,7 @@
 
 > Status: **draft for review** (2026-12-16). Captures the cost-basis engine model as settled in discussion. Written fresh: it doesn't build on v1 or on `redesign.md`. Items marked **Open** aren't decided.
 >
-> **Implemented so far** (`backend/cost-basis/crates/core`): the fold for `exchange/1` and the transfer kinds, and `lot_select/1`, with FIFO, LIFO, HIFO, AVG and Spec ID, the neutral planners, the diagnostics they raise, and output rounding. Not yet: every other fact kind, elections and method changes, checkpoints and resume, look-ahead, the full graph output, and `as_of`/`known_as_of`.
+> **Implemented so far** (`backend/cost-basis/crates/core`): the fold for `exchange/1` and the transfer kinds, and `lot_select/1`, with FIFO, LIFO, HIFO, AVG and Spec ID, the neutral planners, the diagnostics they raise, and output rounding. Checkpoints and resume, and `as_of` (§14). Not yet: every other fact kind, elections and method changes, the chained `facts_hash`, look-ahead, the full graph output, and `known_as_of`.
 
 ## 1. What the engine is
 
@@ -378,10 +378,17 @@ The engine finds problems and explains them. The data layer and UI decide how to
 ### 14.1 Checkpoints
 
 ```
-Checkpoint { book, position, facts_hash (chained), open nodes and pools, pending/blocked, provisional }
+Checkpoint { engine, book, cut, next position, open nodes and pools, blocked scopes, in transit, facts_hash (chained) }
 ```
 
 `ledger` stores checkpoints, and the engine stays stateless. The chained hash `h_n = H(h_{n−1}, hash(fact_n))` lets `ledger` detect a stale checkpoint. It's built per book, never across tenants (D12), from the stored fact hashes (D15). Checkpoints are kept periodically, at every period boundary, and after each compute.
+
+- **A checkpoint is a cut in time,** not a count of facts: it holds the state after folding every fact whose **effective time** is at or before `cut`. A fact's effective time is its `occurred_at`, except for a linked `TransferIn` placed after its `TransferOut` (§4), whose effective time is the out's. Effective times are in fold order, so a cut splits the fold in two, and `ledger` deals only in timestamps, never in the engine's order.
+- **The cut is the effective time of the last fact folded,** not the `as_of` asked for, so the same facts give the same checkpoint however the computation was split.
+- **It holds everything the fold carries forward:** open nodes and pools (exact), blocked scopes, quantity in transit between a linked out and its in, and the next fold position (it breaks FIFO ties, §8). It names the engine version and the book; any other engine version or book refuses it. It's derived data (R2), stored by `ledger` as it is; its JSON form is the `json` crate's, not a contract.
+- **Resuming needs** the checkpoint plus every fact after the cut, every `TransferLink` or `LotSelect` naming one of those, and every fact those name (a link's other side, a selection's spend): links and selections are read before the fold and may sit on either side of the cut. Facts given at or before the cut are read only as references, never folded again; sending all facts is also correct. `facts_to_resume` in the core is the executable definition.
+- **One checkpoint per computation,** at its end. Period-boundary checkpoints come from computing with `as_of` at the boundary, then resuming.
+- **Not yet:** `facts_hash`. It needs each fact's hash, so it arrives with the `c1` encoder and fact hashing (`ledger`'s encoding work). Until then a stale checkpoint is detected only by `ledger`'s own bookkeeping (§14.2).
 
 ### 14.2 What triggers what
 
@@ -389,8 +396,9 @@ Let W be the regime's look-ahead window (0 for the core book).
 
 | Change | Resume from |
 |---|---|
-| append | the latest checkpoint at or before (new fact − W) |
-| backdated fact, or `Retract`, at X | the checkpoint at or before X − W |
+| append | the latest checkpoint cut **before** (new fact − W): a fact at exactly the cut's time may sort after facts already folded |
+| backdated fact, or `Retract`, at X | the latest checkpoint cut before X − W |
+| a fact named by earlier links or selections (an out, an in, a spend arriving after what names it) | the latest checkpoint cut before the earliest of it and the facts naming it, minus W: their diagnostics sit at their own positions |
 | an election effective at D | the checkpoint before D − W |
 | a price override | the valued event or time, minus W |
 | an `AssetInfo` change | from zero, for affected books |
@@ -418,8 +426,8 @@ ComputeRequest {
   book:        { elections | override, regime@version, reporting currency }
   facts:       [Fact]               // for the requested scopes / components
   scopes:      [Scope]?             // empty = all
-  checkpoint:  Checkpoint?          // absent = start from zero
-  as_of:       Timestamp?
+  checkpoint:  Checkpoint?          // absent = start from zero (§14.1)
+  as_of:       Timestamp?           // fold only facts with an effective time at or before it
   known_as_of: Timestamp?           // filter on recorded_at
   engine:      Version?             // pin, to reproduce a past result
   manifest:    [KindVersion]        // every fact kind version in the input (§3.3)
@@ -514,3 +522,41 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
 | 40 | In Spec ID books the reporting currency goes FIFO when it has no selection, and an invalid selection there warns instead of blocking | no value can depend on which reporting-currency lots are spent (basis = quantity, gain = 0), so requiring a choice would only block every purchase; a property test checks the claim | requiring selections for it too (a selection for every purchase, or a blocked book) |
 | 41 | `LotSelect` names a spend and gives entries per asset; two for one spend conflict | one fact can spend from two scopes, and one origin can exist in two assets; "latest wins" would need an order over selections that `Retract` gives explicitly | origin-only entries (ambiguous after a wrap or with a third-asset fee); one selection per scope (more facts for one choice); the latest selection winning |
 | 42 | No selection is needed when the spend takes everything open or one origin holds it all | there's nothing to choose, so a selection would only be noise; the same rule decides when HIFO needs known costs | requiring a selection whenever lots are spent |
+| 43 | A checkpoint is a cut in time over effective times, not a fact count or position | `ledger` can select facts by timestamp without knowing the engine's order (§4: callers never sort); a linked in placed after its out falls on the right side | a count of folded facts (the caller would need the engine's order); the last folded fact's key (the same, plus causality reordering) |
+| 44 | The cut is the last folded fact's effective time, not `as_of` | the same facts give the same checkpoint however a computation was split, so resume = full holds for checkpoints too | cutting at `as_of` (equally valid, but two splits of one history would give two checkpoints) |
+| 45 | Resume input is the facts after the cut plus the links and selections naming them and what those name; earlier facts given are references only | links and selections are read before the fold and can sit on either side of a cut; this keeps resume I/O proportional to what changed, while sending everything stays correct | folding only what's given (misses links and selections across the cut); carrying unresolved links in the checkpoint (unbounded state) |
+| 46 | A link's or selection's diagnostics stay at its own position; `ledger` resumes from the earliest of a new fact and what names it | a diagnostic's place in the output doesn't depend on later facts, and the trigger rule is a cheap reference lookup | moving them to their target's position (an attachment with no target would have no position) |
+| 47 | `facts_hash` waits for fact hashing | it needs each fact's hash, which needs the `c1` encoder; adding SHA-256 and an encoder to the engine now, or trusting caller-supplied hashes, would decide `ledger`'s design early | computing it now from caller-supplied hashes |
+
+## 20. Open questions
+
+1. ~~The canonical encoding for hashing (D3).~~ Resolved: a strict RFC 8785 profile, `c1`, with SHA-256 (§3.1). Facts are stored as their canonical bytes (§3.2).
+2. ~~gRPC or HTTP/JSON for the engine API.~~ Resolved: the engine is reached only through the bus ([`architecture.md`](architecture.md) §3, §7).
+3. Periodic average cost: needed, and when?
+4. Which regime to build first (a product decision).
+5. DeFi positions beyond wrapping.
+6. The rate of the fold before arithmetic gets slow (see §21), and whether exact ratios hold up for AVG.
+7. `left_tracking` on a dangling transfer out of the reporting currency (a withdrawal to a bank): the spec raises it like any other, which may be noise for fiat. Keep, lower to info, or drop for the reporting currency?
+8. "Later results are provisional" after a shortfall (§11) isn't marked yet: realizations touching the shortfall are flagged `incomplete`, others aren't flagged. Does anything need the broader mark?
+
+## 21. Measurements before relying on assumptions
+
+- **Fold cost per fact,** by method, on realistic histories (a DCA buyer, an active trader, a long AVG history). It sets the real cost of a recompute from zero.
+- **AVG denominator growth** over long random histories. If it's unbounded in practice, switching to high-precision decimal is a versioned engine decision.
+- **Node volume** with daily income and reporting-currency lots.
+- **Fact loading and transfer cost,** compared with compute. The likely bottleneck is I/O, not the fold.
+
+## 22. Testing
+
+- **Golden vectors** per method and per edge case (R4), run against every implementation.
+- **Properties:**
+  - determinism (the same input gives the same output and IDs)
+  - conservation (quantity and cost at every spend)
+  - the reporting currency's gain is always 0
+  - every method gives the same result when all intakes share one unit cost
+  - the order of entries within a Spec ID selection doesn't matter
+  - resume equals full (§14.5)
+  - AVG → lot-based conserves Q and C
+- **Differential tests** against any other implementation the engine replaces or is ported to.
+
+**In place** (`crates/core/tests/properties.rs`, over random histories with every method): determinism under any input order, the reporting currency's zero gain, quantity conservation per scope, cost conservation (open + realized = what came in), methods agreeing at one unit cost, rounded edges summing to the rounded basis, and HIFO blocking only after an unknown cost, Spec ID choosing FIFO's lots giving FIFO's result exactly (IDs included, entries in reverse order), the reporting currency's choice of lots changing no value, and **resume = full** (§14.5) for every method, with and without selections, over one to three chained cuts at any second (between a transfer's out and its in, and between a selection and its spend), given all facts or only `facts_to_resume`. Every golden vector is also resumed at each of its fact times, through the checkpoint's JSON form. The AVG → lot-based property waits for method changes.

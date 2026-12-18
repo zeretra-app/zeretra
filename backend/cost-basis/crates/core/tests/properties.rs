@@ -5,9 +5,9 @@
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 use zeretra_cost_basis_core::{
-    AccountId, Amount, AssetId, BigInt, BigRational, Body, Book, ComputeRequest, ComputeResult,
-    Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, Method, Scope, Selected,
-    Timestamp, Transfer, compute,
+    AccountId, Amount, AssetId, BigInt, BigRational, Body, Book, Checkpoint, ComputeRequest,
+    ComputeResult, Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, Method, Scope,
+    Selected, Timestamp, Transfer, compute, facts_to_resume,
 };
 
 const METHODS: [Method; 5] = [
@@ -35,8 +35,14 @@ enum Op {
         units: u64,
         cents_each: u64,
     },
-    /// XYZ moves between the accounts, linked; `lost` units are a fee on the way.
-    Move { from: usize, units: u64, lost: u64 },
+    /// XYZ moves between the accounts, linked; `lost` units are a fee on the way. The in is
+    /// stamped `delay` seconds after the out (before it when negative: causality reorders it).
+    Move {
+        from: usize,
+        units: u64,
+        lost: u64,
+        delay: i64,
+    },
     /// XYZ arrives unlinked: unknown basis.
     Gift { acct: usize, units: u64 },
     /// XYZ leaves unlinked.
@@ -66,11 +72,17 @@ fn op(price: Option<u64>, gifts: bool, lossy: bool) -> impl Strategy<Value = Op>
                 cents_each,
             })
             .boxed(),
-        (0usize..2, 1u64..50, if lossy { 0u64..3 } else { 0u64..1 })
-            .prop_map(|(from, units, lost)| Op::Move {
+        (
+            0usize..2,
+            1u64..50,
+            if lossy { 0u64..3 } else { 0u64..1 },
+            -9i64..10,
+        )
+            .prop_map(|(from, units, lost, delay)| Op::Move {
                 from,
                 units,
                 lost: lost.min(units - 1),
+                delay,
             })
             .boxed(),
     ];
@@ -130,7 +142,7 @@ fn whole(u: u64) -> Decimal {
 fn fact(i: usize, suffix: &str, body: Body) -> Fact {
     Fact {
         id: id(format!("f{i:03}{suffix}")),
-        occurred_at: at(i),
+        occurred_at: at(i * 10),
         source: "test".into(),
         source_sequence: None,
         body,
@@ -187,14 +199,21 @@ fn facts(ops: &[Op]) -> Vec<Fact> {
                     amount(usd(), cents(units * cents_each)),
                 ),
             )),
-            Op::Move { from, units, lost } => {
+            Op::Move {
+                from,
+                units,
+                lost,
+                delay,
+            } => {
                 let side = |acct, units| Transfer {
                     account: account(acct),
                     asset: xyz(),
                     qty: whole(units),
                 };
                 out.push(fact(i, "o", Body::TransferOut(side(from, units))));
-                out.push(fact(i, "i", Body::TransferIn(side(1 - from, units - lost))));
+                let mut arriving = fact(i, "i", Body::TransferIn(side(1 - from, units - lost)));
+                arriving.occurred_at = at((i as i64 * 10 + delay).max(0) as usize);
+                out.push(arriving);
                 out.push(fact(
                     i,
                     "l",
@@ -236,6 +255,8 @@ fn request(method: Method, facts: Vec<Fact>) -> ComputeRequest {
         },
         assets: BTreeMap::from([(usd(), 2), (xyz(), 0)]),
         facts,
+        as_of: None,
+        checkpoint: None,
     }
 }
 
@@ -252,7 +273,7 @@ fn automatic() -> impl Strategy<Value = Method> {
 }
 
 fn select(i: usize, spend: &str, entries: &[(AssetId, String, Decimal)]) -> Fact {
-    fact(
+    let mut f = fact(
         i,
         "s",
         Body::LotSelect {
@@ -266,7 +287,15 @@ fn select(i: usize, spend: &str, entries: &[(AssetId, String, Decimal)]) -> Fact
                 })
                 .collect(),
         },
-    )
+    );
+    // Just before or just after the spend, so cuts fall between them.
+    let seconds = if i.is_multiple_of(2) {
+        i * 10 + 5
+    } else {
+        i * 10 - 5
+    };
+    f.occurred_at = at(seconds);
+    f
 }
 
 /// Selections that make Spec ID take exactly what FIFO takes, for histories of funds, buys and
@@ -380,7 +409,9 @@ fn balances(ops: &[Op]) -> BTreeMap<Scope, i128> {
                 add(scope(acct, xyz()), -(units as i128));
                 add(scope(acct, usd()), (units * cents_each) as i128);
             }
-            Op::Move { from, units, lost } => {
+            Op::Move {
+                from, units, lost, ..
+            } => {
                 add(scope(from, xyz()), -(units as i128));
                 add(scope(1 - from, xyz()), (units - lost) as i128);
             }
@@ -435,13 +466,23 @@ fn feasible(ops: Vec<Op>) -> Vec<Op> {
                     }
                 })
             }
-            Op::Move { from, units, lost } => {
+            Op::Move {
+                from,
+                units,
+                lost,
+                delay,
+            } => {
                 let units = units.min(b.get(&(from, false)).copied().unwrap_or(0));
                 (units > 0).then(|| {
                     let lost = lost.min(units - 1);
                     *b.entry((from, false)).or_default() -= units;
                     *b.entry((1 - from, false)).or_default() += units - lost;
-                    Op::Move { from, units, lost }
+                    Op::Move {
+                        from,
+                        units,
+                        lost,
+                        delay,
+                    }
                 })
             }
             Op::Gift { .. } | Op::Withdraw { .. } => None,
@@ -449,6 +490,48 @@ fn feasible(ops: Vec<Op>) -> Vec<Op> {
         out.extend(op);
     }
     out
+}
+
+/// Computes `facts` in pieces: up to each cut in turn, each piece resuming from the last one's
+/// checkpoint, then the rest. With `minimal`, a resume gets only `facts_to_resume`.
+fn in_pieces(method: Method, facts: &[Fact], cuts: &[Timestamp], minimal: bool) -> ComputeResult {
+    let mut checkpoint = None;
+    let mut realizations = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut ends: Vec<Option<Timestamp>> = cuts.iter().cloned().map(Some).collect();
+    ends.push(None);
+    let mut last = None;
+    for as_of in ends {
+        let given: Vec<Fact> = match (&checkpoint, minimal) {
+            (Some(Checkpoint { cut: Some(cut), .. }), true) => {
+                facts_to_resume(facts, cut).into_iter().cloned().collect()
+            }
+            _ => facts.to_vec(),
+        };
+        let mut req = request(method, given);
+        req.as_of = as_of;
+        req.checkpoint = checkpoint.take();
+        let piece = compute(&req).expect("resumable");
+        realizations.extend(piece.realizations.iter().cloned());
+        diagnostics.extend(piece.diagnostics.iter().cloned());
+        checkpoint = Some(piece.checkpoint.clone());
+        last = Some(piece);
+    }
+    let last = last.expect("at least one piece");
+    ComputeResult {
+        realizations,
+        open: last.open,
+        diagnostics,
+        checkpoint: last.checkpoint,
+    }
+}
+
+fn cuts(ops: &[Op], picks: &[prop::sample::Index]) -> Vec<Timestamp> {
+    // Any second, not only fact times: a cut can fall between a transfer's in and its out.
+    let mut cuts: Vec<Timestamp> = picks.iter().map(|p| at(p.index(ops.len() * 10))).collect();
+    cuts.sort();
+    cuts.dedup();
+    cuts
 }
 
 proptest! {
@@ -569,7 +652,12 @@ proptest! {
         with.extend(fifo_selections(&ops));
         let spec = run(Method::SpecId, with);
         prop_assert!(spec.diagnostics.is_empty(), "{:?}", spec.diagnostics);
-        prop_assert_eq!(spec, run(Method::Fifo, facts(&ops)));
+        // The checkpoints differ (book, and the selections' fold positions); the outputs don't.
+        let fifo = run(Method::Fifo, facts(&ops));
+        prop_assert_eq!(
+            (spec.realizations, spec.open, spec.diagnostics),
+            (fifo.realizations, fifo.open, fifo.diagnostics)
+        );
     }
 
     /// The reporting currency's lots can be chosen in any order without changing any value
@@ -596,6 +684,40 @@ proptest! {
         let chosen = run(Method::SpecId, with);
         prop_assert!(chosen.diagnostics.is_empty(), "{:?}", chosen.diagnostics);
         prop_assert_eq!(values(chosen), values(run(Method::SpecId, facts(&ops))));
+    }
+
+    /// Resuming equals computing from zero (§14.5): for every method, history and cut, the pieces
+    /// give the same realizations, diagnostics, open nodes and final checkpoint, IDs included.
+    #[test]
+    fn resume_equals_full(
+        ops in history(None, true, true),
+        method in method(),
+        picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let all = facts(&ops);
+        let full = run(method, all.clone());
+        prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &picks), minimal), full);
+    }
+
+    /// The same with Spec ID selections, which are read before the fold and may sit on either
+    /// side of a cut.
+    #[test]
+    fn resume_equals_full_with_selections(
+        ops in history(None, false, false),
+        picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let ops = feasible(
+            ops.into_iter()
+                .filter(|o| matches!(o, Op::Fund { .. } | Op::Buy { .. } | Op::Sell { .. }))
+                .collect(),
+        );
+        prop_assume!(!ops.is_empty());
+        let mut all = facts(&ops);
+        all.extend(fifo_selections(&ops));
+        let full = run(Method::SpecId, all.clone());
+        prop_assert_eq!(in_pieces(Method::SpecId, &all, &cuts(&ops, &picks), minimal), full);
     }
 
     /// HIFO blocks only after something made a non-reporting cost unknown.

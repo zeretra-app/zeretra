@@ -492,3 +492,234 @@ fn diagnostic(r: &Renderer<'_>, d: &Diagnostic) -> Value {
     }
     Value::Object(out)
 }
+
+/// A checkpoint as JSON, for ledger to store as it is (spec §14.1). Integers are decimal strings,
+/// costs exact reduced fractions `n/d`: nothing is rounded, so resuming is exact. Only the engine
+/// version that wrote it reads it back.
+pub fn checkpoint_to_json(c: &core::Checkpoint) -> Value {
+    let book = json!({
+        "method": method_name(c.book.method),
+        "reporting_currency": c.book.reporting_currency.as_str(),
+        "regime": c.book.regime,
+    });
+    let mut out = Map::new();
+    out.insert("engine".into(), c.engine.clone().into());
+    out.insert("book".into(), book);
+    if let Some(cut) = &c.cut {
+        out.insert("cut".into(), cut.as_str().into());
+    }
+    out.insert("next_seq".into(), c.next_seq.to_string().into());
+    let lots = c.lots.iter().map(|l| {
+        let mut o = Map::new();
+        o.insert("scope".into(), scope(&l.scope));
+        o.insert("node".into(), node(&l.id));
+        o.insert("qty".into(), l.qty.to_string().into());
+        if let Some(cost) = &l.cost {
+            o.insert("cost".into(), ratio(cost).into());
+        }
+        o.insert("acquired_at".into(), l.acquired_at.as_str().into());
+        o.insert("seq".into(), l.seq.to_string().into());
+        Value::Object(o)
+    });
+    out.insert("lots".into(), lots.collect());
+    let pools = c.pools.iter().map(|p| {
+        let mut o = Map::new();
+        o.insert("scope".into(), scope(&p.scope));
+        if let Some(state) = &p.state {
+            o.insert("state".into(), state.as_str().into());
+        }
+        o.insert("qty".into(), p.qty.to_string().into());
+        if let Some(cost) = &p.cost {
+            o.insert("cost".into(), ratio(cost).into());
+        }
+        Value::Object(o)
+    });
+    out.insert("pools".into(), pools.collect());
+    out.insert("blocked".into(), c.blocked.iter().map(scope).collect());
+    let transit = c.transit.iter().map(|t| {
+        let mut o = Map::new();
+        o.insert("into".into(), t.into.as_str().into());
+        if let Some(groups) = &t.groups {
+            let groups = groups.iter().map(|g| {
+                let mut o = Map::new();
+                o.insert(
+                    "origin".into(),
+                    node(&NodeId {
+                        origin: g.origin.clone(),
+                        event: None,
+                    }),
+                );
+                o.insert("acquired_at".into(), g.acquired_at.as_str().into());
+                o.insert("qty".into(), g.qty.to_string().into());
+                if let Some(cost) = &g.cost {
+                    o.insert("cost".into(), ratio(cost).into());
+                }
+                Value::Object(o)
+            });
+            o.insert("groups".into(), groups.collect());
+        }
+        Value::Object(o)
+    });
+    out.insert("transit".into(), transit.collect());
+    Value::Object(out)
+}
+
+/// Reads a checkpoint written by [`checkpoint_to_json`].
+pub fn checkpoint_from_json(v: &Value) -> Result<core::Checkpoint, String> {
+    let book = field(v, "book")?;
+    let book = core::Book {
+        method: method(text(book, "method")?).ok_or("unknown method")?,
+        reporting_currency: AssetId::new(text(book, "reporting_currency")?)?,
+        regime: text(book, "regime")?.to_owned(),
+    };
+    let lots = list(v, "lots")?
+        .iter()
+        .map(|l| {
+            Ok(core::CheckpointLot {
+                scope: scope_from(field(l, "scope")?)?,
+                id: node_from(field(l, "node")?)?,
+                qty: int(l, "qty")?,
+                cost: optional_ratio(l, "cost")?,
+                acquired_at: Timestamp::parse(text(l, "acquired_at")?)?,
+                seq: count(l, "seq")?,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    let pools = list(v, "pools")?
+        .iter()
+        .map(|p| {
+            Ok(core::CheckpointPool {
+                scope: scope_from(field(p, "scope")?)?,
+                state: p
+                    .get("state")
+                    .map(|s| FactId::new(s.as_str().ok_or("state isn't a string")?))
+                    .transpose()?,
+                qty: int(p, "qty")?,
+                cost: optional_ratio(p, "cost")?,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    let blocked = list(v, "blocked")?
+        .iter()
+        .map(scope_from)
+        .collect::<Result<_, String>>()?;
+    let transit = list(v, "transit")?
+        .iter()
+        .map(|t| {
+            let groups = match t.get("groups") {
+                None => None,
+                Some(_) => Some(
+                    list(t, "groups")?
+                        .iter()
+                        .map(|g| {
+                            Ok(core::TransitPart {
+                                origin: node_from(field(g, "origin")?)?.origin,
+                                acquired_at: Timestamp::parse(text(g, "acquired_at")?)?,
+                                qty: int(g, "qty")?,
+                                cost: optional_ratio(g, "cost")?,
+                            })
+                        })
+                        .collect::<Result<_, String>>()?,
+                ),
+            };
+            Ok(core::CheckpointTransit {
+                into: FactId::new(text(t, "into")?)?,
+                groups,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(core::Checkpoint {
+        engine: text(v, "engine")?.to_owned(),
+        book,
+        cut: v
+            .get("cut")
+            .map(|c| Timestamp::parse(c.as_str().ok_or("cut isn't a string")?))
+            .transpose()?,
+        next_seq: count(v, "next_seq")?,
+        lots,
+        pools,
+        blocked,
+        transit,
+    })
+}
+
+/// A method's name, as [`method`] reads it.
+pub fn method_name(m: core::Method) -> &'static str {
+    match m {
+        core::Method::Fifo => "fifo",
+        core::Method::Lifo => "lifo",
+        core::Method::Hifo => "hifo",
+        core::Method::Avg => "avg",
+        core::Method::SpecId => "spec_id",
+    }
+}
+
+fn ratio(r: &core::BigRational) -> String {
+    format!("{}/{}", r.numer(), r.denom())
+}
+
+fn field<'a>(v: &'a Value, name: &str) -> Result<&'a Value, String> {
+    v.get(name).ok_or_else(|| format!("no {name}"))
+}
+
+fn text<'a>(v: &'a Value, name: &str) -> Result<&'a str, String> {
+    field(v, name)?
+        .as_str()
+        .ok_or_else(|| format!("{name} isn't a string"))
+}
+
+fn list<'a>(v: &'a Value, name: &str) -> Result<&'a Vec<Value>, String> {
+    field(v, name)?
+        .as_array()
+        .ok_or_else(|| format!("{name} isn't a list"))
+}
+
+fn int(v: &Value, name: &str) -> Result<core::BigInt, String> {
+    text(v, name)?
+        .parse()
+        .map_err(|_| format!("{name} isn't an integer"))
+}
+
+fn count(v: &Value, name: &str) -> Result<usize, String> {
+    text(v, name)?
+        .parse()
+        .map_err(|_| format!("{name} isn't a count"))
+}
+
+fn optional_ratio(v: &Value, name: &str) -> Result<Option<core::BigRational>, String> {
+    let Some(r) = v.get(name) else {
+        return Ok(None);
+    };
+    let r = r.as_str().ok_or_else(|| format!("{name} isn't a string"))?;
+    let (n, d) = r
+        .split_once('/')
+        .ok_or_else(|| format!("{name} isn't n/d"))?;
+    let n: core::BigInt = n.parse().map_err(|_| format!("{name} isn't n/d"))?;
+    let d: core::BigInt = d.parse().map_err(|_| format!("{name} isn't n/d"))?;
+    if d.sign() != core::Sign::Plus {
+        return Err(format!("{name} has a non-positive denominator"));
+    }
+    Ok(Some(core::BigRational::new(n, d)))
+}
+
+fn scope_from(v: &Value) -> Result<Scope, String> {
+    Ok(Scope {
+        account: AccountId::new(text(v, "account")?)?,
+        asset: AssetId::new(text(v, "asset")?)?,
+    })
+}
+
+fn node_from(v: &Value) -> Result<NodeId, String> {
+    let origin = match (v.get("origin"), v.get("shortfall")) {
+        (Some(o), None) => Origin::Fact(FactId::new(o.as_str().ok_or("origin isn't a string")?)?),
+        (None, Some(s)) => {
+            Origin::Shortfall(FactId::new(s.as_str().ok_or("shortfall isn't a string")?)?)
+        }
+        _ => return Err("a node has one origin or shortfall".into()),
+    };
+    let event = v
+        .get("event")
+        .map(|e| FactId::new(e.as_str().ok_or("event isn't a string")?))
+        .transpose()?;
+    Ok(NodeId { origin, event })
+}

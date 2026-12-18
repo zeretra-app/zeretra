@@ -5,8 +5,10 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
 use zeretra_cost_basis_contract::{VECTORS_DIR, json_files, load_case};
-use zeretra_cost_basis_core::{AssetId, Book, ComputeRequest, compute};
-use zeretra_cost_basis_json::{method, parse_fact, render};
+use zeretra_cost_basis_core::{AssetId, Book, ComputeRequest, Fact, compute, facts_to_resume};
+use zeretra_cost_basis_json::{
+    checkpoint_from_json, checkpoint_to_json, method, parse_fact, render,
+};
 
 #[test]
 fn every_vector_is_well_formed() {
@@ -73,6 +75,8 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         },
         assets: assets.clone(),
         facts,
+        as_of: None,
+        checkpoint: None,
     };
     let result = compute(&request).map_err(|e| format!("input refused: {e:?}"))?;
     let actual = render(&result, &assets, &reporting_currency);
@@ -95,4 +99,81 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         }
     }
     Err(diff)
+}
+
+/// Every vector, cut at each of its facts' times (§14.5): the prefix up to the cut, then a resume
+/// from its checkpoint (written to JSON and read back) with only the facts a resume needs, give
+/// exactly the full result.
+#[test]
+fn every_vector_resumes_at_every_cut() {
+    let files = json_files(Path::new(VECTORS_DIR)).expect("contract/vectors is readable");
+    let mut failures = Vec::new();
+    for file in &files {
+        let case = load_case(file).expect("vectors are well formed");
+        let facts: Vec<Fact> = case
+            .facts
+            .iter()
+            .map(|f| parse_fact(f).expect("vector facts parse"))
+            .collect();
+        let assets: BTreeMap<AssetId, u32> = case
+            .assets
+            .iter()
+            .map(|a| (AssetId::new(a.id.clone()).expect("an asset ID"), a.scale))
+            .collect();
+        let book = Book {
+            method: method(&case.book.method).expect("a method"),
+            reporting_currency: AssetId::new(case.book.reporting_currency.clone())
+                .expect("an asset ID"),
+            regime: case.book.regime.clone(),
+        };
+        let request = |facts: Vec<Fact>| ComputeRequest {
+            book: book.clone(),
+            assets: assets.clone(),
+            facts,
+            as_of: None,
+            checkpoint: None,
+        };
+        let full = compute(&request(facts.clone())).expect("computes");
+        let mut cuts: Vec<_> = facts.iter().map(|f| f.occurred_at.clone()).collect();
+        cuts.sort();
+        cuts.dedup();
+        for cut in cuts {
+            let mut prefix = request(facts.clone());
+            prefix.as_of = Some(cut.clone());
+            let prefix = compute(&prefix).expect("computes");
+            let stored = checkpoint_to_json(&prefix.checkpoint);
+            let checkpoint = checkpoint_from_json(&stored).expect("reads back");
+            if checkpoint != prefix.checkpoint {
+                failures.push(format!(
+                    "{}: checkpoint at {} doesn't round-trip",
+                    file.display(),
+                    cut.as_str()
+                ));
+                continue;
+            }
+            let given = match &checkpoint.cut {
+                Some(c) => facts_to_resume(&facts, c).into_iter().cloned().collect(),
+                None => facts.clone(),
+            };
+            let mut rest = request(given);
+            rest.checkpoint = Some(checkpoint);
+            let rest = compute(&rest).expect("resumes");
+            let mut realizations = prefix.realizations.clone();
+            realizations.extend(rest.realizations.iter().cloned());
+            let mut diagnostics = prefix.diagnostics.clone();
+            diagnostics.extend(rest.diagnostics.iter().cloned());
+            if realizations != full.realizations
+                || diagnostics != full.diagnostics
+                || rest.open != full.open
+                || rest.checkpoint != full.checkpoint
+            {
+                failures.push(format!(
+                    "{}: resuming at {} differs",
+                    file.display(),
+                    cut.as_str()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

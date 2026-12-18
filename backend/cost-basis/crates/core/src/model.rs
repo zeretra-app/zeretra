@@ -1,6 +1,7 @@
 //! The engine's inputs and outputs: books, scopes, nodes, realizations and diagnostics (spec §6,
 //! §7, §10, §11, §15, §16).
 
+use crate::checkpoint::Checkpoint;
 use crate::fact::{AccountId, AssetId, Fact, FactId, Timestamp};
 use num_bigint::BigInt;
 use num_rational::BigRational;
@@ -37,8 +38,15 @@ pub struct ComputeRequest {
     pub book: Book,
     /// Every asset the facts use, with its scale (decimals). `AssetInfo` facts replace this later.
     pub assets: BTreeMap<AssetId, u32>,
-    /// In any order: the engine orders them (§4).
+    /// In any order: the engine orders them (§4). When resuming from a checkpoint: every fact
+    /// after its cut, and every fact those name or are named by (links, selections, the other side
+    /// of a transfer). Facts at or before the cut are read only as references; sending all facts
+    /// is also correct.
     pub facts: Vec<Fact>,
+    /// Fold only facts whose effective time is at or before this.
+    pub as_of: Option<Timestamp>,
+    /// Resume from this instead of from zero (§14).
+    pub checkpoint: Option<Checkpoint>,
 }
 
 /// An account (or wallet) and an asset (§6).
@@ -207,9 +215,14 @@ impl Diagnostic {
 /// holdings by scope, then in their method's order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComputeResult {
+    /// Only those of the facts folded in this computation (after the checkpoint's cut).
     pub realizations: Vec<Realization>,
     pub open: Vec<Open>,
+    /// Only those raised in this computation.
     pub diagnostics: Vec<Diagnostic>,
+    /// The state at the end, cut at the last fact folded (in this or an earlier computation), so
+    /// the same facts give the same checkpoint however they were split.
+    pub checkpoint: Checkpoint,
 }
 
 /// Input the engine refuses as a whole: no partial result is produced from it.

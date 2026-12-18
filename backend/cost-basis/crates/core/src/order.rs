@@ -73,7 +73,13 @@ fn key(fact: &Fact) -> Key<'_> {
 /// Orders facts by `occurred_at`, then `source_sequence` (absent first), then fact ID (§4).
 /// Causality overrides timestamps: a linked `TransferIn` that would sort before its `TransferOut`
 /// goes right after it instead.
-pub(crate) fn order<'a>(facts: &BTreeMap<&FactId, &'a Fact>, links: &Links) -> Vec<&'a Fact> {
+/// Returns each fact with its effective time: its own `occurred_at`, or for an anchored
+/// `TransferIn`, its `TransferOut`'s. The effective times are in order, so a cut in time splits the
+/// fold in two.
+pub(crate) fn order<'a>(
+    facts: &BTreeMap<&FactId, &'a Fact>,
+    links: &Links,
+) -> Vec<(&'a Fact, &'a Timestamp)> {
     let mut keyed: Vec<((Key<'a>, bool, &'a FactId), &'a Fact)> = facts
         .values()
         .map(|&fact| {
@@ -91,5 +97,8 @@ pub(crate) fn order<'a>(facts: &BTreeMap<&FactId, &'a Fact>, links: &Links) -> V
         })
         .collect();
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
-    keyed.into_iter().map(|(_, fact)| fact).collect()
+    keyed
+        .into_iter()
+        .map(|(((at, _, _), _, _), fact)| (fact, at))
+        .collect()
 }

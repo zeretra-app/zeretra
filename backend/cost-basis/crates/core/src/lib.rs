@@ -8,6 +8,7 @@
 //! (§10); the core validates the plan and applies it, computing every cost itself so quantity and
 //! cost are conserved by construction (§7.2); the result is rounded only at output (§16).
 
+mod checkpoint;
 mod fact;
 mod model;
 mod number;
@@ -17,6 +18,9 @@ mod plan;
 mod planner;
 mod selection;
 
+pub use checkpoint::{
+    Checkpoint, CheckpointLot, CheckpointPool, CheckpointTransit, TransitPart, facts_to_resume,
+};
 pub use fact::{
     AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, Selected,
     Sequence, Timestamp, Transfer,
@@ -60,9 +64,25 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         links: &links,
         selections: &selections,
     };
+    let start = request.checkpoint.as_ref().and_then(|c| c.cut.clone());
+    let mut next_seq = 0;
+    if let Some(c) = &request.checkpoint {
+        checkpoint::restore(&mut state, c);
+        next_seq = c.next_seq;
+    }
+    let mut cut = start.clone();
     let mut realizations = Vec::new();
     let mut diagnostics = Vec::new();
-    for (seq, fact) in ordered.into_iter().enumerate() {
+    for (fact, at) in ordered {
+        if start.as_ref().is_some_and(|s| at <= s) {
+            continue; // folded before the checkpoint: here only as a reference
+        }
+        if request.as_of.as_ref().is_some_and(|a| at > a) {
+            break; // effective times are in order
+        }
+        cut = Some(at.clone());
+        let seq = next_seq;
+        next_seq += 1;
         let mut plan = planner::plan(&state, &ctx, fact);
         let raised = std::mem::take(&mut plan.diagnostics);
         match plan::apply(&mut state, &fact.id, seq, plan) {
@@ -83,7 +103,13 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
             }
         }
     }
-    Ok(output::result(&state, realizations, diagnostics))
+    let checkpoint = checkpoint::snapshot(&state, &request.book, cut, next_seq);
+    Ok(output::result(
+        &state,
+        realizations,
+        diagnostics,
+        checkpoint,
+    ))
 }
 
 /// Checks what the fold relies on: a known regime, unique fact IDs, every asset known, every
@@ -104,6 +130,24 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
         .contains_key(&request.book.reporting_currency)
     {
         error(None, "the reporting currency isn't among the assets".into());
+    }
+    if let Some(c) = &request.checkpoint {
+        if c.engine != ENGINE_VERSION {
+            error(None, format!("the checkpoint is from engine {}", c.engine));
+        }
+        if c.book != request.book {
+            error(None, "the checkpoint is from another book".into());
+        }
+        for asset in checkpoint::assets(c) {
+            if !request.assets.contains_key(asset) {
+                error(None, format!("the checkpoint holds unknown asset {asset}"));
+            }
+        }
+        if let (Some(cut), Some(as_of)) = (&c.cut, &request.as_of)
+            && as_of < cut
+        {
+            error(None, "as_of is before the checkpoint's cut".into());
+        }
     }
     let mut facts = BTreeMap::new();
     for fact in &request.facts {
