@@ -2,7 +2,7 @@
 
 > Status: **draft for review** (2026-12-16). Captures the cost-basis engine model as settled in discussion. Written fresh: it doesn't build on v1 or on `redesign.md`. Items marked **Open** aren't decided.
 >
-> **Implemented so far** (`backend/cost-basis/crates/core`): the fold for `exchange/1` and the transfer kinds, and `lot_select/1`, with FIFO, LIFO, HIFO, AVG and Spec ID, the neutral planners, the diagnostics they raise, and output rounding. Checkpoints and resume, and `as_of` (§14). Not yet: every other fact kind, elections and method changes, the chained `facts_hash`, look-ahead, the full graph output, and `known_as_of`.
+> **Implemented so far** (`backend/cost-basis/crates/core`): the fold for `exchange/1` and the transfer kinds, and `lot_select/1`, with FIFO, LIFO, HIFO, AVG and Spec ID, the neutral planners, the diagnostics they raise, and output rounding. Checkpoints and resume, and `as_of` (§14). `period_definition/1`, checked but not yet used by anything (§13). Not yet: every other fact kind, elections and method changes, the chained `facts_hash`, look-ahead, the full graph output, and `known_as_of`.
 
 ## 1. What the engine is
 
@@ -114,7 +114,7 @@ Common fields of every fact: `id`, `schema_version` (the kind and its version, e
 | `MethodElection { scope, method, from_period }` | The method in force. |
 | `FilingElection { regime@version, period }` | Which regime book is the filing book. |
 | `ReportingCurrency { currency, from_period }` | An election, like the method. |
-| `PeriodDefinition { id, start, end, tz, kind: fiscal \| custom }` | A fiscal or custom period. |
+| `PeriodDefinition { start, end, kind: fiscal \| custom }` | A fiscal or custom period: `[start, end)` in UTC instants, no time zone. Named by its fact ID. |
 | `PeriodClose { period, book, frozen_output, checkpoint, facts_hash, engine@version, regime@version }` | The user's "I'm happy with this" snapshot. |
 | `PriceObservation { asset, quote, price, at, source: user \| exchange \| oracle, for_event? }` | A valuation input. A user price override is one of these. |
 | `BasisDeclaration { node_origin, cost, acquired_at }` | Supplies the unknown basis of an intake. |
@@ -351,6 +351,7 @@ The engine finds problems and explains them. The data layer and UI decide how to
 | `hifo_unknown_basis` | error | **blocks** the scope (the HIFO caveat below) |
 | `blocked_upstream` | error | **blocks** a scope fed by a blocked one: a linked transfer or carry-over exchange out of it |
 | `regime_violation` | error | a bug in the regime |
+| `overlapping_periods` | error | a fiscal `PeriodDefinition` overlapping one that sorts before it, raised at the later one. Non-blocking: nothing reads periods yet |
 
 **HIFO caveat:** unknown costs make HIFO's choice of nodes uncertain, so in a HIFO book an unknown cost **blocks** later matching in that scope. A spend that takes everything open needs no choice, so it doesn't block.
 
@@ -366,7 +367,9 @@ The engine finds problems and explains them. The data layer and UI decide how to
 
 ## 13. Periods, closes and late facts
 
-- **Periods** are defined by `PeriodDefinition`, with their time zone. A regime can supply its default fiscal calendar.
+- **Periods** are defined by `PeriodDefinition`: `[start, end)`, both UTC instants. The engine knows no time zones. A period in local time ("FY2026 in Jakarta") is turned into instants once, by whoever writes the fact, from the user's time zone; the UI may show it in the user's current zone. A period is named by its fact ID. A regime can supply its default fiscal calendar.
+- **Fiscal periods never overlap; custom periods may overlap anything** (they're lenses for reports). Periods are half-open, so back-to-back periods share a boundary without overlapping. A fiscal period overlapping one that sorts before it gets `overlapping_periods`, at itself only, so a diagnostic never depends on a later fact. A period ending at or before its start is refused input. Correcting a period is a `Retract` and a new fact.
+- **Periods are read before the fold,** and every one is part of a resume's input (§14.1): there are few, and a new fiscal period is checked against all earlier ones.
 - **Elections take effect from a period.**
 - **Closing** (`PeriodClose`) freezes a period's output (R3) and pins its checkpoint. Reopening a period is a `Retract` of its close.
 - **Any change touching a closed period is held for review,** not applied. That covers late facts (`occurred_at` inside the period, `recorded_at` after the close), as well as retractions, price overrides, links, selections and declarations aimed at facts inside it. Later open periods are computed without the held changes, and a diagnostic warns that they may change.
@@ -386,7 +389,7 @@ Checkpoint { engine, book, cut, next position, open nodes and pools, blocked sco
 - **A checkpoint is a cut in time,** not a count of facts: it holds the state after folding every fact whose **effective time** is at or before `cut`. A fact's effective time is its `occurred_at`, except for a linked `TransferIn` placed after its `TransferOut` (§4), whose effective time is the out's. Effective times are in fold order, so a cut splits the fold in two, and `ledger` deals only in timestamps, never in the engine's order.
 - **The cut is the effective time of the last fact folded,** not the `as_of` asked for, so the same facts give the same checkpoint however the computation was split.
 - **It holds everything the fold carries forward:** open nodes and pools (exact), blocked scopes, quantity in transit between a linked out and its in, and the next fold position (it breaks FIFO ties, §8). It names the engine version and the book; any other engine version or book refuses it. It's derived data (R2), stored by `ledger` as it is; its JSON form is the `json` crate's, not a contract.
-- **Resuming needs** the checkpoint plus every fact after the cut, every `TransferLink` or `LotSelect` naming one of those, and every fact those name (a link's other side, a selection's spend): links and selections are read before the fold and may sit on either side of the cut. Facts given at or before the cut are read only as references, never folded again; sending all facts is also correct. `facts_to_resume` in the core is the executable definition.
+- **Resuming needs** the checkpoint plus every fact after the cut, every `TransferLink` or `LotSelect` naming one of those, every fact those name (a link's other side, a selection's spend), and every `PeriodDefinition`: links and selections are read before the fold and may sit on either side of the cut. Facts given at or before the cut are read only as references, never folded again; sending all facts is also correct. `facts_to_resume` in the core is the executable definition.
 - **One checkpoint per computation,** at its end. Period-boundary checkpoints come from computing with `as_of` at the boundary, then resuming.
 - **Not yet:** `facts_hash`. It needs each fact's hash, so it arrives with the `c1` encoder and fact hashing (`ledger`'s encoding work). Until then a stale checkpoint is detected only by `ledger`'s own bookkeeping (§14.2).
 
@@ -527,6 +530,9 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
 | 45 | Resume input is the facts after the cut plus the links and selections naming them and what those name; earlier facts given are references only | links and selections are read before the fold and can sit on either side of a cut; this keeps resume I/O proportional to what changed, while sending everything stays correct | folding only what's given (misses links and selections across the cut); carrying unresolved links in the checkpoint (unbounded state) |
 | 46 | A link's or selection's diagnostics stay at its own position; `ledger` resumes from the earliest of a new fact and what names it | a diagnostic's place in the output doesn't depend on later facts, and the trigger rule is a cheap reference lookup | moving them to their target's position (an attachment with no target would have no position) |
 | 47 | `facts_hash` waits for fact hashing | it needs each fact's hash, which needs the `c1` encoder; adding SHA-256 and an encoder to the engine now, or trusting caller-supplied hashes, would decide `ledger`'s design early | computing it now from caller-supplied hashes |
+| 48 | Periods are UTC instants with no time zone in the fact or the engine | a fiscal year is defined in local time, but converting once when the fact is written makes the period exactly its two instants: no time-zone database in the core (it would break purity), and no result that changes when a government changes its rules | local dates plus `tz` interpreted by the engine (non-deterministic across tz-database versions); keeping `tz` as an unread label (it can contradict the instants, and nothing checks it) |
+| 49 | A period is named by its fact ID; no separate `id` or display name | R1: references point at facts. A name is presentation, which belongs to `ledger` and the UI | an `id` field (a second identity to keep unique); a `name` field (the engine would never read it) |
+| 50 | Overlapping fiscal periods are a diagnostic at the later one, not a refusal | a correction (retract one, add another) can pass through an overlap; raising it only at the later one keeps every diagnostic independent of later facts, so resume = full holds | refusing the input (one bad period would stop every computation); raising it at both (the earlier one's output would change when the later one arrives) |
 
 ## 20. Open questions
 
@@ -559,4 +565,4 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
   - AVG → lot-based conserves Q and C
 - **Differential tests** against any other implementation the engine replaces or is ported to.
 
-**In place** (`crates/core/tests/properties.rs`, over random histories with every method): determinism under any input order, the reporting currency's zero gain, quantity conservation per scope, cost conservation (open + realized = what came in), methods agreeing at one unit cost, rounded edges summing to the rounded basis, and HIFO blocking only after an unknown cost, Spec ID choosing FIFO's lots giving FIFO's result exactly (IDs included, entries in reverse order), the reporting currency's choice of lots changing no value, and **resume = full** (§14.5) for every method, with and without selections, over one to three chained cuts at any second (between a transfer's out and its in, and between a selection and its spend), given all facts or only `facts_to_resume`. Every golden vector is also resumed at each of its fact times, through the checkpoint's JSON form. The AVG → lot-based property waits for method changes.
+**In place** (`crates/core/tests/properties.rs`, over random histories with every method): determinism under any input order, the reporting currency's zero gain, quantity conservation per scope, cost conservation (open + realized = what came in), methods agreeing at one unit cost, rounded edges summing to the rounded basis, and HIFO blocking only after an unknown cost, Spec ID choosing FIFO's lots giving FIFO's result exactly (IDs included, entries in reverse order), the reporting currency's choice of lots changing no value, periods changing no realization, open node or other diagnostic, and **resume = full** (§14.5) for every method, with and without selections, over one to three chained cuts at any second (between a transfer's out and its in, and between a selection and its spend), given all facts or only `facts_to_resume`. Every golden vector is also resumed at each of its fact times, through the checkpoint's JSON form. The AVG → lot-based property waits for method changes.

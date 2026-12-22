@@ -187,8 +187,9 @@ pub(crate) fn assets(checkpoint: &Checkpoint) -> BTreeSet<&crate::fact::AssetId>
 }
 
 /// The facts a resume from a checkpoint cut at `cut` needs (the input contract, §14): every fact
-/// after the cut, every link or selection naming one of those, and every fact those name. The
-/// reference for what `ledger` sends; sending more is also correct.
+/// after the cut, every link or selection naming one of those, every fact those name, and every
+/// period definition (a later fiscal period is checked against all earlier ones). The reference
+/// for what `ledger` sends; sending more is also correct.
 pub fn facts_to_resume<'a>(
     facts: &'a [crate::fact::Fact],
     cut: &Timestamp,
@@ -203,7 +204,7 @@ pub fn facts_to_resume<'a>(
     };
     let mut included: BTreeSet<&FactId> = facts
         .iter()
-        .filter(|f| &f.occurred_at > cut)
+        .filter(|f| &f.occurred_at > cut || matches!(f.body, Body::PeriodDefinition { .. }))
         .map(|f| &f.id)
         .collect();
     loop {

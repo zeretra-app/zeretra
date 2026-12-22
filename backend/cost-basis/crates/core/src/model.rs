@@ -161,6 +161,8 @@ pub enum DiagnosticKind {
     InvalidSelection,
     /// Spec ID: several selections name one spend. None of them is used.
     ConflictingSelections,
+    /// A fiscal period overlapping an earlier one (§13). Raised at the later one.
+    OverlappingPeriods,
 }
 
 impl DiagnosticKind {
@@ -178,6 +180,7 @@ impl DiagnosticKind {
             Self::PendingSelection => "pending_selection",
             Self::InvalidSelection => "invalid_selection",
             Self::ConflictingSelections => "conflicting_selections",
+            Self::OverlappingPeriods => "overlapping_periods",
         }
     }
 

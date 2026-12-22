@@ -39,6 +39,7 @@ pub const KINDS: &[&str] = &[
     "transfer_out/1",
     "transfer_link/1",
     "lot_select/1",
+    "period_definition/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -67,6 +68,9 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "lot_select/1" => serde_json::from_value::<LotSelectV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "period_definition/1" => serde_json::from_value::<PeriodDefinitionV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -318,6 +322,44 @@ impl LotSelectV1 {
         let body = Body::LotSelect {
             spend: fact_id("spend", self.spend)?,
             selections,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeriodDefinitionV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    start: String,
+    end: String,
+    kind: String,
+}
+
+impl PeriodDefinitionV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let instant = |field: &str, text: &str| {
+            Timestamp::parse(text).map_err(|e| FactError::Invalid(format!("{field}: {e}")))
+        };
+        let body = Body::PeriodDefinition {
+            start: instant("start", &self.start)?,
+            end: instant("end", &self.end)?,
+            kind: match self.kind.as_str() {
+                "fiscal" => core::PeriodKind::Fiscal,
+                "custom" => core::PeriodKind::Custom,
+                other => return Err(FactError::Invalid(format!("unknown period kind {other:?}"))),
+            },
         };
         Common {
             schema_version: self.schema_version,

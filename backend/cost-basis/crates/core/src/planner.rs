@@ -30,6 +30,7 @@ pub(crate) struct Ctx<'a> {
     pub facts: &'a BTreeMap<&'a FactId, &'a Fact>,
     pub links: &'a Links,
     pub selections: &'a Selections,
+    pub periods: &'a crate::period::Periods,
 }
 
 /// One consumed part of a pick, in the order the matcher chose.
@@ -53,6 +54,11 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
         }
         Body::LotSelect { .. } => {
             if let Some(problem) = ctx.selections.problems.get(&fact.id) {
+                plan.diagnostics.push(problem.clone());
+            }
+        }
+        Body::PeriodDefinition { .. } => {
+            if let Some(problem) = ctx.periods.problems.get(&fact.id) {
                 plan.diagnostics.push(problem.clone());
             }
         }

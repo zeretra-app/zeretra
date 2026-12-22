@@ -6,8 +6,8 @@ use proptest::prelude::*;
 use std::collections::BTreeMap;
 use zeretra_cost_basis_core::{
     AccountId, Amount, AssetId, BigInt, BigRational, Body, Book, Checkpoint, ComputeRequest,
-    ComputeResult, Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, Method, Scope,
-    Selected, Timestamp, Transfer, compute, facts_to_resume,
+    ComputeResult, Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, Method,
+    PeriodKind, Scope, Selected, Timestamp, Transfer, compute, facts_to_resume,
 };
 
 const METHODS: [Method; 5] = [
@@ -258,6 +258,32 @@ fn request(method: Method, facts: Vec<Fact>) -> ComputeRequest {
         as_of: None,
         checkpoint: None,
     }
+}
+
+/// Period definitions: (occurred_at, start, length, fiscal), in seconds into the history. Short
+/// histories and short periods, so fiscal ones often overlap and often touch.
+fn periods(ops: usize) -> impl Strategy<Value = Vec<Fact>> {
+    let span = ops * 10 + 10;
+    prop::collection::vec((0..span, 0..span, 1..span, any::<bool>()), 0..6).prop_map(|ps| {
+        ps.into_iter()
+            .enumerate()
+            .map(|(n, (occurred, start, length, fiscal))| Fact {
+                id: id(format!("p{n}")),
+                occurred_at: at(occurred),
+                source: "test".into(),
+                source_sequence: None,
+                body: Body::PeriodDefinition {
+                    start: at(start),
+                    end: at(start + length),
+                    kind: if fiscal {
+                        PeriodKind::Fiscal
+                    } else {
+                        PeriodKind::Custom
+                    },
+                },
+            })
+            .collect()
+    })
 }
 
 fn run(method: Method, facts: Vec<Fact>) -> ComputeResult {
@@ -686,6 +712,32 @@ proptest! {
         prop_assert_eq!(values(chosen), values(run(Method::SpecId, facts(&ops))));
     }
 
+    /// Periods change no holding (§13): with any periods added, realizations, open nodes and every
+    /// other diagnostic are the same; and resuming with them still equals the full computation.
+    #[test]
+    fn periods_change_no_holding(
+        (ops, periods) in history(None, true, true)
+            .prop_flat_map(|ops| { let n = ops.len(); (Just(ops), periods(n)) }),
+        method in method(),
+        picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let without = run(method, facts(&ops));
+        let mut all = facts(&ops);
+        all.extend(periods.iter().cloned());
+        let with = run(method, all.clone());
+        let others: Vec<_> = with
+            .diagnostics
+            .iter()
+            .filter(|d| d.kind != DiagnosticKind::OverlappingPeriods)
+            .cloned()
+            .collect();
+        prop_assert_eq!(&with.realizations, &without.realizations);
+        prop_assert_eq!(&with.open, &without.open);
+        prop_assert_eq!(others, without.diagnostics);
+        prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &picks), minimal), with);
+    }
+
     /// Resuming equals computing from zero (§14.5): for every method, history and cut, the pieces
     /// give the same realizations, diagnostics, open nodes and final checkpoint, IDs included.
     #[test]
@@ -762,4 +814,24 @@ fn a_wrap_into_the_same_asset_is_refused() {
     };
     let refused = compute(&request(Method::Fifo, vec![wrap])).unwrap_err();
     assert_eq!(refused.len(), 1);
+}
+
+#[test]
+fn a_period_must_end_after_it_starts() {
+    let period = |start, end| Fact {
+        id: id(format!("p{start}-{end}")),
+        occurred_at: at(0),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::PeriodDefinition {
+            start: at(start),
+            end: at(end),
+            kind: PeriodKind::Custom,
+        },
+    };
+    for (start, end) in [(5, 5), (5, 4)] {
+        let refused = compute(&request(Method::Fifo, vec![period(start, end)])).unwrap_err();
+        assert_eq!(refused.len(), 1, "[{start}, {end})");
+    }
+    assert!(compute(&request(Method::Fifo, vec![period(5, 6)])).is_ok());
 }

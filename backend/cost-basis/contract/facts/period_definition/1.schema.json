@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:period_definition:1",
+  "title": "period_definition/1",
+  "description": "A fiscal or custom period, from start up to but not including end (docs/cost-basis-model.md \u00a713). Both are UTC instants: the fact has no time zone, and turning a local date into an instant is the writer's job. Elections and closes name a period by this fact's ID.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "period_definition/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "start": {
+      "description": "The first instant inside the period.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "end": {
+      "description": "The first instant after the period; it must be after start (the engine refuses the input otherwise: a schema can't compare them).",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "kind": {
+      "description": "fiscal periods never overlap one another; custom periods are lenses for reports and may overlap anything.",
+      "enum": [
+        "fiscal",
+        "custom"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "start",
+    "end",
+    "kind"
+  ],
+  "additionalProperties": false
+}

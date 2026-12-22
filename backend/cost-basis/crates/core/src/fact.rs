@@ -187,6 +187,15 @@ pub struct Transfer {
     pub qty: Decimal,
 }
 
+/// What a `PeriodDefinition` is for (§13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeriodKind {
+    /// A fiscal period: fiscal periods never overlap.
+    Fiscal,
+    /// A lens for reports: may overlap anything.
+    Custom,
+}
+
 /// What a fact says happened. One variant per fact kind the engine reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
@@ -202,6 +211,14 @@ pub enum Body {
     LotSelect {
         spend: FactId,
         selections: Vec<Selected>,
+    },
+    /// A period from `start` up to but not including `end`, both UTC instants
+    /// (`period_definition/1`). The engine knows no time zones: turning a local date into an
+    /// instant is the writer's job.
+    PeriodDefinition {
+        start: Timestamp,
+        end: Timestamp,
+        kind: PeriodKind,
     },
 }
 
@@ -232,6 +249,7 @@ impl Fact {
             Body::TransferOut(_) => "transfer_out/1",
             Body::TransferLink { .. } => "transfer_link/1",
             Body::LotSelect { .. } => "lot_select/1",
+            Body::PeriodDefinition { .. } => "period_definition/1",
         }
     }
 }

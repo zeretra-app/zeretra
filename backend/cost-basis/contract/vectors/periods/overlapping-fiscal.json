@@ -1,0 +1,85 @@
+{
+  "description": "FY2025 and FY2026 touch at 2026-01-01 (half-open, so no overlap). A custom Q1 overlaps FY2026: custom periods may. A fiscal period from June overlaps FY2026, which sorts before it: overlapping_periods at the later one only. Periods change no holding: the deposit stays open as it is.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "period_definition/1",
+      "id": "p-fy2025",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2025-01-01T00:00:00.000000Z",
+      "end": "2026-01-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p-fy2026",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-01-01T00:00:00.000000Z",
+      "end": "2027-01-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p-q1",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-01-01T00:00:00.000000Z",
+      "end": "2026-04-01T00:00:00.000000Z",
+      "kind": "custom"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p-from-june",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-06-01T00:00:00.000000Z",
+      "end": "2027-06-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "100.00"
+    }
+  ],
+  "expected": {
+    "realizations": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "cost": "100.00",
+        "acquired_at": "2026-01-05T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "overlapping_periods",
+        "severity": "error",
+        "at": "p-from-june"
+      }
+    ]
+  }
+}

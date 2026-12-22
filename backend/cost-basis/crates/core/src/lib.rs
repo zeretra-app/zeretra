@@ -14,6 +14,7 @@ mod model;
 mod number;
 mod order;
 mod output;
+mod period;
 mod plan;
 mod planner;
 mod selection;
@@ -22,8 +23,8 @@ pub use checkpoint::{
     Checkpoint, CheckpointLot, CheckpointPool, CheckpointTransit, TransitPart, facts_to_resume,
 };
 pub use fact::{
-    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, Selected,
-    Sequence, Timestamp, Transfer,
+    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, PeriodKind,
+    Selected, Sequence, Timestamp, Transfer,
 };
 pub use model::{
     Book, ComputeRequest, ComputeResult, Diagnostic, DiagnosticKind, Edge, Holding, InputError,
@@ -59,10 +60,12 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         Method::SpecId => selection::selections(&facts, &request.assets),
         _ => selection::Selections::default(),
     };
+    let periods = period::periods(&ordered);
     let ctx = planner::Ctx {
         facts: &facts,
         links: &links,
         selections: &selections,
+        periods: &periods,
     };
     let start = request.checkpoint.as_ref().and_then(|c| c.cut.clone());
     let mut next_seq = 0;
@@ -192,6 +195,12 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
             Body::LotSelect { selections, .. } => {
                 for s in selections {
                     check(&s.asset, Some(&s.qty));
+                }
+            }
+            // A period that ends before it starts has no meaning.
+            Body::PeriodDefinition { start, end, .. } => {
+                if end <= start {
+                    error(Some(&fact.id), "a period must end after it starts".into());
                 }
             }
         }
