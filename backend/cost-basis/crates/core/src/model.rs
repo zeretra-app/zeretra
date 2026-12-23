@@ -165,6 +165,11 @@ pub enum DiagnosticKind {
     OverlappingPeriods,
     /// An election naming a withdrawn period (§8.3). It has no effect.
     InvalidElection,
+    /// A basis declaration naming something other than an intake of unknown basis, or giving a
+    /// date it can't (§9). It isn't used.
+    InvalidDeclaration,
+    /// Several basis declarations for one intake. None of them is used.
+    ConflictingDeclarations,
 }
 
 impl DiagnosticKind {
@@ -184,6 +189,8 @@ impl DiagnosticKind {
             Self::ConflictingSelections => "conflicting_selections",
             Self::OverlappingPeriods => "overlapping_periods",
             Self::InvalidElection => "invalid_election",
+            Self::InvalidDeclaration => "invalid_declaration",
+            Self::ConflictingDeclarations => "conflicting_declarations",
         }
     }
 

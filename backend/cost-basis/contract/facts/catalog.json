@@ -8,6 +8,8 @@
     "lot_select/1": { "schema": "lot_select/1.schema.json", "arrives": "0.1.0" },
     "period_definition/1": { "schema": "period_definition/1.schema.json", "arrives": "0.1.0" },
     "method_election/1": { "schema": "method_election/1.schema.json", "arrives": "0.1.0" },
-    "retract/1": { "schema": "retract/1.schema.json", "arrives": "0.1.0" }
+    "retract/1": { "schema": "retract/1.schema.json", "arrives": "0.1.0" },
+    "opening_balance/1": { "schema": "opening_balance/1.schema.json", "arrives": "0.1.0" },
+    "basis_declaration/1": { "schema": "basis_declaration/1.schema.json", "arrives": "0.1.0" }
   }
 }

@@ -42,6 +42,8 @@ pub const KINDS: &[&str] = &[
     "period_definition/1",
     "method_election/1",
     "retract/1",
+    "opening_balance/1",
+    "basis_declaration/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -79,6 +81,12 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "retract/1" => serde_json::from_value::<RetractV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "opening_balance/1" => serde_json::from_value::<OpeningBalanceV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "basis_declaration/1" => serde_json::from_value::<BasisDeclarationV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -132,6 +140,16 @@ fn decimal(text: &str) -> Result<Decimal, FactError> {
     Decimal::parse(text).map_err(FactError::Invalid)
 }
 
+/// A value that may be zero, such as a basis.
+fn value(text: &str) -> Result<Decimal, FactError> {
+    bounded("qty", text, 100)?;
+    Decimal::parse_value(text).map_err(FactError::Invalid)
+}
+
+fn instant(field: &str, text: &str) -> Result<Timestamp, FactError> {
+    Timestamp::parse(text).map_err(|e| FactError::Invalid(format!("{field}: {e}")))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Common {
@@ -175,6 +193,14 @@ impl AmountV1 {
         Ok(Amount {
             asset: asset(self.asset)?,
             qty: decimal(&self.qty)?,
+        })
+    }
+
+    /// An amount whose quantity may be zero: a value, such as a basis.
+    fn parse_value(self) -> Result<Amount, FactError> {
+        Ok(Amount {
+            asset: asset(self.asset)?,
+            qty: value(&self.qty)?,
         })
     }
 }
@@ -432,6 +458,78 @@ impl RetractV1 {
         let body = Body::Retract {
             fact: fact_id("fact", self.fact)?,
             reason: self.reason,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpeningBalanceV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: String,
+    asset: String,
+    qty: String,
+    basis: Option<AmountV1>,
+    acquired_at: Option<String>,
+}
+
+impl OpeningBalanceV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::OpeningBalance {
+            account: account(self.account)?,
+            asset: asset(self.asset)?,
+            qty: decimal(&self.qty)?,
+            basis: self.basis.map(AmountV1::parse_value).transpose()?,
+            acquired_at: self
+                .acquired_at
+                .map(|t| instant("acquired_at", &t))
+                .transpose()?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BasisDeclarationV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    intake: String,
+    cost: AmountV1,
+    acquired_at: Option<String>,
+}
+
+impl BasisDeclarationV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::BasisDeclaration {
+            intake: fact_id("intake", self.intake)?,
+            cost: self.cost.parse_value()?,
+            acquired_at: self
+                .acquired_at
+                .map(|t| instant("acquired_at", &t))
+                .transpose()?,
         };
         Common {
             schema_version: self.schema_version,

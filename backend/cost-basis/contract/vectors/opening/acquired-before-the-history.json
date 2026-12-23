@@ -1,0 +1,154 @@
+{
+  "description": "An opening balance is one lot, dated by its acquired_at: FIFO takes it before a purchase made earlier in the history, and its basis is used as given.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1500.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "1500.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "opening_balance/1",
+      "id": "o1",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "user",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "10",
+      "basis": {
+        "asset": "USD",
+        "qty": "1000.00"
+      },
+      "acquired_at": "2025-06-01T00:00:00.000000Z"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "12"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "1800.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1500.00",
+        "proceeds": "1500.00",
+        "basis": "1500.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "1500.00",
+            "cost": "1500.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "12",
+        "proceeds": "1800.00",
+        "basis": "1300.00",
+        "gain": "500.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "o1"
+            },
+            "qty": "10",
+            "cost": "1000.00"
+          },
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "2",
+            "cost": "300.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1800.00",
+        "cost": "1800.00",
+        "acquired_at": "2026-01-04T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "8",
+        "cost": "1200.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": []
+  }
+}

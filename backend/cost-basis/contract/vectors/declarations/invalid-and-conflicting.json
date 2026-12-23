@@ -1,0 +1,232 @@
+{
+  "description": "A declaration must name an intake of unknown basis, with a date no later than it; two for one intake conflict and neither is used.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "i1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "10"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T01:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "100.00"
+    },
+    {
+      "schema_version": "opening_balance/1",
+      "id": "o1",
+      "occurred_at": "2026-01-01T02:00:00.000000Z",
+      "source": "user",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "2",
+      "basis": {
+        "asset": "USD",
+        "qty": "50.00"
+      }
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "1"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "basis_declaration/1",
+      "id": "d1",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "user",
+      "intake": "i1",
+      "cost": {
+        "asset": "USD",
+        "qty": "700.00"
+      }
+    },
+    {
+      "schema_version": "basis_declaration/1",
+      "id": "d2",
+      "occurred_at": "2026-01-05T01:00:00.000000Z",
+      "source": "user",
+      "intake": "i1",
+      "cost": {
+        "asset": "USD",
+        "qty": "750.00"
+      }
+    },
+    {
+      "schema_version": "basis_declaration/1",
+      "id": "d3",
+      "occurred_at": "2026-01-05T02:00:00.000000Z",
+      "source": "user",
+      "intake": "f0",
+      "cost": {
+        "asset": "USD",
+        "qty": "90.00"
+      }
+    },
+    {
+      "schema_version": "basis_declaration/1",
+      "id": "d4",
+      "occurred_at": "2026-01-05T03:00:00.000000Z",
+      "source": "user",
+      "intake": "f1",
+      "cost": {
+        "asset": "USD",
+        "qty": "90.00"
+      }
+    },
+    {
+      "schema_version": "basis_declaration/1",
+      "id": "d5",
+      "occurred_at": "2026-01-05T04:00:00.000000Z",
+      "source": "user",
+      "intake": "o1",
+      "cost": {
+        "asset": "USD",
+        "qty": "60.00"
+      }
+    },
+    {
+      "schema_version": "basis_declaration/1",
+      "id": "d6",
+      "occurred_at": "2026-01-05T05:00:00.000000Z",
+      "source": "user",
+      "intake": "i1",
+      "cost": {
+        "asset": "USD",
+        "qty": "700.00"
+      },
+      "acquired_at": "2026-01-02T00:00:00.000000Z"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "i1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "10",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "o1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "2",
+        "cost": "50.00",
+        "acquired_at": "2026-01-01T02:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "1",
+        "cost": "100.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "unknown_basis",
+        "severity": "error",
+        "at": "i1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "10"
+      },
+      {
+        "kind": "conflicting_declarations",
+        "severity": "error",
+        "at": "d1"
+      },
+      {
+        "kind": "conflicting_declarations",
+        "severity": "error",
+        "at": "d2"
+      },
+      {
+        "kind": "invalid_declaration",
+        "severity": "error",
+        "at": "d4"
+      },
+      {
+        "kind": "invalid_declaration",
+        "severity": "error",
+        "at": "d5"
+      },
+      {
+        "kind": "invalid_declaration",
+        "severity": "error",
+        "at": "d6"
+      }
+    ]
+  }
+}

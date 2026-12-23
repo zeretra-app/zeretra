@@ -61,6 +61,16 @@
       },
       "required": ["asset", "qty"],
       "additionalProperties": false
+    },
+    "value": {
+      "description": "An asset and a quantity of it that may be zero: a value, such as a basis.",
+      "type": "object",
+      "properties": {
+        "asset": { "$ref": "#/$defs/asset" },
+        "qty": { "$ref": "#/$defs/quantity" }
+      },
+      "required": ["asset", "qty"],
+      "additionalProperties": false
     }
   }
 }

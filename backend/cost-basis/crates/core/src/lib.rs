@@ -9,6 +9,7 @@
 //! cost are conserved by construction (§7.2); the result is rounded only at output (§16).
 
 mod checkpoint;
+mod declaration;
 mod fact;
 mod model;
 mod number;
@@ -81,11 +82,13 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         selection::Selections::default()
     };
     let periods = period::periods(&ordered);
+    let declarations = declaration::declarations(&facts, &links, &request.assets);
     let ctx = planner::Ctx {
         facts: &facts,
         links: &links,
         selections: &selections,
         periods: &periods,
+        declarations: &declarations,
     };
     let start = request.checkpoint.as_ref().and_then(|c| c.cut.clone());
     let mut next_seq = 0;
@@ -271,6 +274,26 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
                     check(asset, None);
                 }
             }
+            Body::OpeningBalance {
+                asset,
+                qty,
+                basis,
+                acquired_at,
+                ..
+            } => {
+                check(asset, Some(qty));
+                if let Some(b) = basis {
+                    check(&b.asset, Some(&b.qty));
+                }
+                // A lot acquired after the balance that holds it has no meaning.
+                if acquired_at.as_ref().is_some_and(|a| a > &fact.occurred_at) {
+                    error(
+                        Some(&fact.id),
+                        "an opening balance can't be acquired after it holds".into(),
+                    );
+                }
+            }
+            Body::BasisDeclaration { cost, .. } => check(&cost.asset, Some(&cost.qty)),
             Body::Retract { fact: target, .. } => {
                 if !all.contains_key(target) {
                     error(Some(&fact.id), format!("{target} isn't a fact"));

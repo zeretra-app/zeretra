@@ -1,0 +1,9 @@
+{
+  "schema_version": "opening_balance/1",
+  "id": "opening:kraken-eth",
+  "occurred_at": "2024-01-01T00:00:00.000000Z",
+  "source": "user",
+  "account": "kraken:acct-1",
+  "asset": "ETH",
+  "qty": "3"
+}

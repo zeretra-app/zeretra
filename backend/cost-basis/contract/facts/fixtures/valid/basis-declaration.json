@@ -1,0 +1,12 @@
+{
+  "schema_version": "basis_declaration/1",
+  "id": "declare:ledger-wallet-btc",
+  "occurred_at": "2026-12-20T10:00:00.000000Z",
+  "source": "user",
+  "intake": "wallet:in:7",
+  "cost": {
+    "asset": "USD",
+    "qty": "12500.00"
+  },
+  "acquired_at": "2021-05-02T00:00:00.000000Z"
+}

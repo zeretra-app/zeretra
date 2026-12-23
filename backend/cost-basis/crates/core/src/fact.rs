@@ -123,13 +123,24 @@ impl PartialOrd for Sequence {
     }
 }
 
-/// A positive exact decimal, as the source reported it (D4): no sign, exponent or leading zeros.
+/// An exact decimal, as the source reported it (D4): no sign, exponent or leading zeros. Positive
+/// for quantities (`parse`); a value, such as a declared basis, may be zero (`parse_value`).
 /// Turned into base units with its asset's scale only inside the engine (§5).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Decimal(String);
 
 impl Decimal {
     pub fn parse(text: &str) -> Result<Self, String> {
+        let d = Self::parse_value(text)?;
+        if text.bytes().any(|c| (b'1'..=b'9').contains(&c)) {
+            Ok(d)
+        } else {
+            Err(format!("{text:?} isn't a positive exact decimal"))
+        }
+    }
+
+    /// A non-negative exact decimal: zero allowed.
+    pub fn parse_value(text: &str) -> Result<Self, String> {
         let (int, frac) = match text.split_once('.') {
             Some((i, f)) => (i, Some(f)),
             None => (text, None),
@@ -138,11 +149,10 @@ impl Decimal {
             && int.bytes().all(|c| c.is_ascii_digit())
             && (int == "0" || !int.starts_with('0'));
         let frac_ok = frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|c| c.is_ascii_digit()));
-        let positive = text.bytes().any(|c| (b'1'..=b'9').contains(&c));
-        if int_ok && frac_ok && positive {
+        if int_ok && frac_ok {
             Ok(Self(text.to_owned()))
         } else {
-            Err(format!("{text:?} isn't a positive exact decimal"))
+            Err(format!("{text:?} isn't an exact decimal"))
         }
     }
 
@@ -151,7 +161,7 @@ impl Decimal {
     }
 }
 
-/// An asset and a positive quantity of it.
+/// An asset and a quantity of it: positive, except where a value may be zero (a basis).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Amount {
     pub asset: AssetId,
@@ -236,6 +246,24 @@ pub enum Body {
         fact: FactId,
         reason: String,
     },
+    /// History that starts partway through: `qty` of `asset` held in `account` at `occurred_at`,
+    /// one lot per fact (`opening_balance/1`, §9). `basis` is the lot's total cost; `acquired_at`
+    /// its acquisition date, at or before `occurred_at` (default: `occurred_at`).
+    OpeningBalance {
+        account: AccountId,
+        asset: AssetId,
+        qty: Decimal,
+        basis: Option<Amount>,
+        acquired_at: Option<Timestamp>,
+    },
+    /// The total cost, and optionally the acquisition date, of an intake whose basis is unknown:
+    /// the unexplained part of a `TransferIn`, or an `OpeningBalance` without a basis
+    /// (`basis_declaration/1`, §9). Read before the fold, so it holds from the intake on.
+    BasisDeclaration {
+        intake: FactId,
+        cost: Amount,
+        acquired_at: Option<Timestamp>,
+    },
 }
 
 /// One entry of a Spec ID choice: take `qty` of `asset` from the nodes of `origin`.
@@ -268,6 +296,8 @@ impl Fact {
             Body::PeriodDefinition { .. } => "period_definition/1",
             Body::MethodElection { .. } => "method_election/1",
             Body::Retract { .. } => "retract/1",
+            Body::OpeningBalance { .. } => "opening_balance/1",
+            Body::BasisDeclaration { .. } => "basis_declaration/1",
         }
     }
 }

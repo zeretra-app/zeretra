@@ -12,7 +12,10 @@
 //!   a fee), split across the arriving quantity; in the reporting currency the difference leaves
 //!   tracking. One that arrives with more brings the excess as an intake of unknown basis.
 
-use crate::fact::{Amount, AssetId, Body, Exchange, ExchangeKind, Fact, FactId, Transfer};
+use crate::declaration::Declarations;
+use crate::fact::{
+    Amount, AssetId, Body, Exchange, ExchangeKind, Fact, FactId, Timestamp, Transfer,
+};
 use crate::model::{Diagnostic, DiagnosticKind, Method, NodeId, Origin, Scope, Severity};
 use crate::number::{apportion, to_units, units_value};
 use crate::order::Links;
@@ -31,6 +34,7 @@ pub(crate) struct Ctx<'a> {
     pub links: &'a Links,
     pub selections: &'a Selections,
     pub periods: &'a crate::period::Periods,
+    pub declarations: &'a Declarations,
 }
 
 /// One consumed part of a pick, in the order the matcher chose.
@@ -62,6 +66,42 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
                 plan.diagnostics.push(problem.clone());
             }
         }
+        Body::OpeningBalance {
+            account,
+            asset,
+            qty,
+            basis,
+            acquired_at,
+        } => {
+            let scope = Scope {
+                account: account.clone(),
+                asset: asset.clone(),
+            };
+            if !state.blocked.contains(&scope) {
+                let qty = units(state, asset, qty);
+                let (fresh, declared_at) =
+                    intake_basis(state, ctx, fact, &scope, &qty, basis.as_ref(), &mut plan);
+                let acquired_at = acquired_at
+                    .clone()
+                    .or(declared_at)
+                    .unwrap_or_else(|| fact.occurred_at.clone());
+                plan.creates.push(Create {
+                    scope,
+                    id: NodeId {
+                        origin: Origin::Fact(fact.id.clone()),
+                        event: None,
+                    },
+                    qty,
+                    acquired_at,
+                    fresh,
+                });
+            }
+        }
+        Body::BasisDeclaration { .. } => {
+            if let Some(problem) = ctx.declarations.problems.get(&fact.id) {
+                plan.diagnostics.push(problem.clone());
+            }
+        }
         Body::MethodElection { .. } => unreachable!("the core folds elections itself"),
         Body::Retract { .. } => unreachable!("retractions are resolved before the fold"),
     }
@@ -84,6 +124,45 @@ fn diagnostic(kind: DiagnosticKind, severity: Severity, fact: &Fact, scope: &Sco
         scope: Some(scope.clone()),
         qty: None,
     }
+}
+
+/// The cost of an intake the event itself may not price: `qty` of `scope` arriving with `own`
+/// basis, or the intake's declaration (§9). The reporting currency's cost is its quantity, and no
+/// basis is read for it. A basis is used only when it's in the reporting currency; in another
+/// currency it needs a price (`missing_price`). With no basis the cost is unknown
+/// (`unknown_basis`). Also returns a declared acquisition date, which holds in every book.
+fn intake_basis(
+    state: &State,
+    ctx: &Ctx<'_>,
+    fact: &Fact,
+    scope: &Scope,
+    qty: &BigInt,
+    own: Option<&Amount>,
+    plan: &mut Plan,
+) -> (Option<BigRational>, Option<Timestamp>) {
+    let declared = ctx.declarations.by_intake.get(&fact.id);
+    let declared_at = declared.and_then(|d| d.acquired_at.clone());
+    if state.is_reporting(scope) {
+        return (Some(reporting_value(state, qty)), declared_at);
+    }
+    let cost = match own.or(declared.map(|d| &d.cost)) {
+        Some(basis) if basis.asset == state.reporting_currency => {
+            Some(reporting_value(state, &amount_units(state, basis)))
+        }
+        Some(_) => {
+            let mut d = diagnostic(DiagnosticKind::MissingPrice, Severity::Error, fact, scope);
+            d.qty = Some(qty.clone());
+            plan.diagnostics.push(d);
+            None
+        }
+        None => {
+            let mut d = diagnostic(DiagnosticKind::UnknownBasis, Severity::Error, fact, scope);
+            d.qty = Some(qty.clone());
+            plan.diagnostics.push(d);
+            None
+        }
+    };
+    (cost, declared_at)
 }
 
 /// The value of `qty` base units of the reporting currency.
@@ -639,16 +718,9 @@ fn transfer_in(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &m
         }
     }
     if unknown.is_positive() && !blocked {
-        // A dangling transfer in, or more arriving than left: an intake of unknown basis, except
-        // in the reporting currency, whose basis is its quantity (§9).
-        let fresh = state
-            .is_reporting(&scope)
-            .then(|| reporting_value(state, &unknown));
-        if fresh.is_none() {
-            let mut d = diagnostic(DiagnosticKind::UnknownBasis, Severity::Error, fact, &scope);
-            d.qty = Some(unknown.clone());
-            plan.diagnostics.push(d);
-        }
+        // A dangling transfer in, or more arriving than left: an intake of unknown basis unless
+        // declared, except in the reporting currency, whose basis is its quantity (§9).
+        let (fresh, declared_at) = intake_basis(state, ctx, fact, &scope, &unknown, None, plan);
         plan.creates.push(Create {
             scope,
             id: NodeId {
@@ -656,7 +728,7 @@ fn transfer_in(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &m
                 event: None,
             },
             qty: unknown,
-            acquired_at: fact.occurred_at.clone(),
+            acquired_at: declared_at.unwrap_or_else(|| fact.occurred_at.clone()),
             fresh,
         });
     }

@@ -1,0 +1,14 @@
+{
+  "schema_version": "opening_balance/1",
+  "id": "opening:gift",
+  "occurred_at": "2024-01-01T00:00:00.000000Z",
+  "source": "user",
+  "account": "kraken:acct-1",
+  "asset": "BTC",
+  "qty": "0.5",
+  "basis": {
+    "asset": "USD",
+    "qty": "0"
+  },
+  "acquired_at": "2019-03-14T00:00:00.000000Z"
+}

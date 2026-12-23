@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:basis_declaration:1",
+  "title": "basis_declaration/1",
+  "description": "The total cost, and optionally the acquisition date, of an intake whose basis is unknown: the part of a transfer_in no link explains, or an opening_balance without a basis (docs/cost-basis-model.md \u00a79). It holds from the intake on, whenever it was written. The cost is used only when it's in the book's reporting currency. Naming anything else gets invalid_declaration; two declarations for one intake get conflicting_declarations, and neither is used.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "basis_declaration/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When the declaration was made. It holds from the intake on, not from here.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "intake": {
+      "description": "The intake's fact ID: a transfer_in or an opening_balance.",
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "cost": {
+      "description": "The intake's total cost.",
+      "$ref": "urn:zeretra:facts:common#/$defs/value"
+    },
+    "acquired_at": {
+      "description": "When the intake was acquired, at or before its occurred_at. Not for an opening_balance that gives its own. Absent: the intake's date.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "intake",
+    "cost"
+  ],
+  "additionalProperties": false
+}

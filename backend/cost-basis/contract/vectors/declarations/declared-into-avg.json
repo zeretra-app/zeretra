@@ -1,0 +1,142 @@
+{
+  "description": "A declared cost enters an AVG pool like any other intake's.",
+  "book": {
+    "method": "avg",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "i1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "10"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T01:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1500.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "1500.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "4"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "600.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "basis_declaration/1",
+      "id": "d1",
+      "occurred_at": "2026-01-01T02:00:00.000000Z",
+      "source": "user",
+      "intake": "i1",
+      "cost": {
+        "asset": "USD",
+        "qty": "1000.00"
+      }
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1500.00",
+        "proceeds": "1500.00",
+        "basis": "1500.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "pool": "f0",
+            "qty": "1500.00",
+            "cost": "1500.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "4",
+        "proceeds": "600.00",
+        "basis": "500.00",
+        "gain": "100.00",
+        "edges": [
+          {
+            "pool": "f1",
+            "qty": "4",
+            "cost": "500.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "pool": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "600.00",
+        "cost": "600.00"
+      },
+      {
+        "pool": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "16",
+        "cost": "2000.00"
+      }
+    ],
+    "diagnostics": []
+  }
+}

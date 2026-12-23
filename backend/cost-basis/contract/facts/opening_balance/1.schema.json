@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:opening_balance:1",
+  "title": "opening_balance/1",
+  "description": "History that starts partway through (docs/cost-basis-model.md \u00a79): qty of asset held in account at occurred_at, one lot per fact. Its basis is used only when it's in the book's reporting currency; in another currency it needs a price (missing_price). Without one, the lot's basis is unknown until a basis_declaration names it. In the reporting currency the basis is always the quantity.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "opening_balance/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When the balance holds.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "account": {
+      "$ref": "urn:zeretra:facts:common#/$defs/account"
+    },
+    "asset": {
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "qty": {
+      "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+    },
+    "basis": {
+      "description": "The lot's total cost. Absent: unknown.",
+      "$ref": "urn:zeretra:facts:common#/$defs/value"
+    },
+    "acquired_at": {
+      "description": "When the lot was acquired, at or before occurred_at: its place in FIFO order and its holding period. Absent: occurred_at.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "account",
+    "asset",
+    "qty"
+  ],
+  "additionalProperties": false
+}

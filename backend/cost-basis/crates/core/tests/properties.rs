@@ -47,6 +47,14 @@ enum Op {
     Gift { acct: usize, units: u64 },
     /// XYZ leaves unlinked.
     Withdraw { acct: usize, units: u64 },
+    /// An opening balance of XYZ, with a USD basis or none, acquired `back` seconds before it
+    /// holds (or when it holds).
+    Open {
+        acct: usize,
+        units: u64,
+        basis: Option<u64>,
+        back: Option<usize>,
+    },
 }
 
 fn op(price: Option<u64>, gifts: bool, lossy: bool) -> impl Strategy<Value = Op> {
@@ -97,6 +105,21 @@ fn op(price: Option<u64>, gifts: bool, lossy: bool) -> impl Strategy<Value = Op>
                 .prop_map(|(acct, units)| Op::Withdraw { acct, units })
                 .boxed(),
         );
+        ops.push(
+            (
+                0usize..2,
+                1u64..50,
+                prop::option::of(0u64..1_000_000),
+                prop::option::of(0usize..400),
+            )
+                .prop_map(|(acct, units, basis, back)| Op::Open {
+                    acct,
+                    units,
+                    basis,
+                    back,
+                })
+                .boxed(),
+        );
     }
     proptest::strategy::Union::new(ops)
 }
@@ -133,6 +156,11 @@ fn at(i: usize) -> Timestamp {
 
 fn cents(c: u64) -> Decimal {
     Decimal::parse(&format!("{}.{:02}", c / 100, c % 100)).unwrap()
+}
+
+/// Cents as a value: zero allowed.
+fn value_cents(c: u64) -> Decimal {
+    Decimal::parse_value(&format!("{}.{:02}", c / 100, c % 100)).unwrap()
 }
 
 fn whole(u: u64) -> Decimal {
@@ -240,6 +268,22 @@ fn facts(ops: &[Op]) -> Vec<Fact> {
                     asset: xyz(),
                     qty: whole(units),
                 }),
+            )),
+            Op::Open {
+                acct,
+                units,
+                basis,
+                back,
+            } => out.push(fact(
+                i,
+                "",
+                Body::OpeningBalance {
+                    account: account(acct),
+                    asset: xyz(),
+                    qty: whole(units),
+                    basis: basis.map(|c| amount(usd(), value_cents(c))),
+                    acquired_at: back.map(|b| at((i * 10).saturating_sub(b))),
+                },
             )),
         }
     }
@@ -390,6 +434,58 @@ fn retract(name: &str, target: &FactId, written: Timestamp) -> Fact {
         body: Body::Retract {
             fact: target.clone(),
             reason: "test".into(),
+        },
+    }
+}
+
+/// Basis declarations for any transfer in or opening balance, valid or not (a linked in, an
+/// opening balance with a basis, a date after the intake, two for one intake), written at any
+/// second.
+fn declarations(
+    facts: &[Fact],
+    picks: &[(prop::sample::Index, u64, Option<usize>, usize)],
+) -> Vec<Fact> {
+    let intakes: Vec<&Fact> = facts
+        .iter()
+        .filter(|f| matches!(f.body, Body::TransferIn(_) | Body::OpeningBalance { .. }))
+        .collect();
+    if intakes.is_empty() {
+        return Vec::new();
+    }
+    picks
+        .iter()
+        .enumerate()
+        .map(|(n, (pick, cost, at_second, written))| {
+            declaration(
+                &format!("d{n}"),
+                &intakes[pick.index(intakes.len())].id,
+                *cost,
+                at_second.map(at),
+                at(*written),
+            )
+        })
+        .collect()
+}
+
+fn declaration(
+    name: &str,
+    intake: &FactId,
+    cost: u64,
+    acquired_at: Option<Timestamp>,
+    written: Timestamp,
+) -> Fact {
+    Fact {
+        id: id(name.into()),
+        occurred_at: written,
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::BasisDeclaration {
+            intake: intake.clone(),
+            cost: Amount {
+                asset: usd(),
+                qty: value_cents(cost),
+            },
+            acquired_at,
         },
     }
 }
@@ -612,7 +708,9 @@ fn balances(ops: &[Op]) -> BTreeMap<Scope, i128> {
                 add(scope(from, xyz()), -(units as i128));
                 add(scope(1 - from, xyz()), (units - lost) as i128);
             }
-            Op::Gift { acct, units } => add(scope(acct, xyz()), units as i128),
+            Op::Gift { acct, units } | Op::Open { acct, units, .. } => {
+                add(scope(acct, xyz()), units as i128)
+            }
             Op::Withdraw { acct, units } => add(scope(acct, xyz()), -(units as i128)),
         }
     }
@@ -682,7 +780,7 @@ fn feasible(ops: Vec<Op>) -> Vec<Op> {
                     }
                 })
             }
-            Op::Gift { .. } | Op::Withdraw { .. } => None,
+            Op::Gift { .. } | Op::Withdraw { .. } | Op::Open { .. } => None,
         };
         out.extend(op);
     }
@@ -897,6 +995,62 @@ proptest! {
         all.extend(elections);
         let full = run(method, all.clone());
         prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &picks), minimal), full);
+    }
+
+    /// Declaring an intake's cost and date is the same as recording them with it (§9): every gift
+    /// (an unlinked transfer in) given a declaration, written at any second, computes like an
+    /// opening balance of the same ID with that basis and date: the same realizations, open
+    /// nodes and diagnostics.
+    #[test]
+    fn declaring_a_gift_is_opening_it_with_a_basis(
+        ops in history(None, true, true),
+        method in method(),
+        picks in prop::collection::vec((any::<bool>(), 0u64..1_000_000, 0usize..400, 0usize..400), 40),
+    ) {
+        let mut declared = facts(&ops);
+        let mut opened = declared.clone();
+        let mut n = 0;
+        for (i, op) in ops.iter().enumerate() {
+            let (Op::Gift { acct, units }, (true, cost, back, written)) = (op, picks[i]) else {
+                continue;
+            };
+            let gift = id(format!("f{i:03}"));
+            let date = at((i * 10).saturating_sub(back));
+            declared.push(declaration(&format!("d{n}"), &gift, cost, Some(date.clone()), at(written)));
+            n += 1;
+            let f = opened.iter_mut().find(|f| f.id == gift).expect("the gift");
+            f.body = Body::OpeningBalance {
+                account: account(*acct),
+                asset: xyz(),
+                qty: whole(*units),
+                basis: Some(Amount { asset: usd(), qty: value_cents(cost) }),
+                acquired_at: Some(date),
+            };
+        }
+        let (got, want) = (run(method, declared), run(method, opened));
+        prop_assert_eq!(got.realizations, want.realizations);
+        prop_assert_eq!(got.open, want.open);
+        prop_assert_eq!(got.diagnostics, want.diagnostics);
+    }
+
+    /// Resuming equals computing from zero with opening balances and declarations, valid or not,
+    /// written on either side of a cut: a declaration is read before the fold, like a link.
+    #[test]
+    fn resume_equals_full_with_declarations(
+        ops in history(None, true, true),
+        method in method(),
+        picks in prop::collection::vec(
+            (any::<prop::sample::Index>(), 0u64..1_000_000, prop::option::of(0usize..400), 0usize..400),
+            0..6,
+        ),
+        cut_picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let mut all = facts(&ops);
+        let declared = declarations(&all, &picks);
+        all.extend(declared);
+        let full = run(method, all.clone());
+        prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &cut_picks), minimal), full);
     }
 
     /// Withdrawing a fact is leaving it out (§3.4): a history with retraction chains, elections
@@ -1246,4 +1400,28 @@ fn retractions_naming_each_other_are_refused() {
     // A counting retraction from outside decides the cycle: a is withdrawn, so b counts.
     let outside = retract("o", &id("a".into()), at(0));
     assert!(compute(&request(Method::Fifo, vec![a, b, outside])).is_ok());
+}
+
+#[test]
+fn an_opening_balance_cant_be_acquired_after_it_holds() {
+    let open = |acquired| Fact {
+        id: id("o".into()),
+        occurred_at: at(10),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::OpeningBalance {
+            account: account(0),
+            asset: xyz(),
+            qty: whole(1),
+            basis: None,
+            acquired_at: Some(at(acquired)),
+        },
+    };
+    assert!(compute(&request(Method::Fifo, vec![open(10)])).is_ok());
+    assert_eq!(
+        compute(&request(Method::Fifo, vec![open(11)]))
+            .unwrap_err()
+            .len(),
+        1
+    );
 }
