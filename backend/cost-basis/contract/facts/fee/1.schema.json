@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:fee:1",
+  "title": "fee/1",
+  "description": "qty of asset paid from account as a fee (docs/cost-basis-model.md §9.4). Naming an exchange or a transfer_out (for_event), it's paid as part of that event, at its position, exactly like the exchange's own fee: capitalized into what the fill acquires, else off the proceeds, else an expense; for a linked transfer, capitalized into what arrives. Any other fee is an expense at its own time. Naming a fact that isn't there gets invalid_fee.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "fee/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When it was paid. One paid as part of an event is paid at the event's position.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "account": {
+      "$ref": "urn:zeretra:facts:common#/$defs/account"
+    },
+    "asset": {
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "qty": {
+      "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+    },
+    "for_event": {
+      "description": "The fact ID of the exchange or transfer_out it was paid for.",
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "account",
+    "asset",
+    "qty"
+  ],
+  "additionalProperties": false
+}

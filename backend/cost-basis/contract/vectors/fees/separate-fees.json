@@ -1,0 +1,354 @@
+{
+  "description": "A fee recorded on its own and naming an exchange or a transfer out is paid as part of it, exactly like the exchange's own fee: capitalized, taken from what arrives, off the proceeds, or carried into what a transfer delivers; any other fee is an expense.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    },
+    {
+      "id": "BNB",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "500.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "fee/1",
+      "id": "n1",
+      "occurred_at": "2026-01-02T01:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "5.00",
+      "for_event": "f1"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "b1",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "BNB",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "4"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "300.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "fee/1",
+      "id": "n2",
+      "occurred_at": "2026-01-04T01:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "BNB",
+      "qty": "1",
+      "for_event": "f2"
+    },
+    {
+      "schema_version": "fee/1",
+      "id": "n3",
+      "occurred_at": "2026-01-04T01:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "2.00",
+      "for_event": "f2"
+    },
+    {
+      "schema_version": "transfer_out/1",
+      "id": "t1",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "3"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "ti1",
+      "occurred_at": "2026-01-05T01:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "asset": "XYZ",
+      "qty": "3"
+    },
+    {
+      "schema_version": "transfer_link/1",
+      "id": "l1",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "manual",
+      "out": "t1",
+      "in": "ti1"
+    },
+    {
+      "schema_version": "fee/1",
+      "id": "n4",
+      "occurred_at": "2026-01-05T02:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "1",
+      "for_event": "t1"
+    },
+    {
+      "schema_version": "fee/1",
+      "id": "n5",
+      "occurred_at": "2026-01-05T02:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "BNB",
+      "qty": "2",
+      "for_event": "t1"
+    },
+    {
+      "schema_version": "fee/1",
+      "id": "n6",
+      "occurred_at": "2026-01-06T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1.00"
+    },
+    {
+      "schema_version": "fee/1",
+      "id": "n7",
+      "occurred_at": "2026-01-06T01:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1.00",
+      "for_event": "nope"
+    },
+    {
+      "schema_version": "fee/1",
+      "id": "n8",
+      "occurred_at": "2026-01-07T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "asset": "XYZ",
+      "qty": "1",
+      "for_event": "ti1"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "500.00",
+        "proceeds": "500.00",
+        "basis": "500.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "500.00",
+            "cost": "500.00"
+          }
+        ]
+      },
+      {
+        "event": "b1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "4",
+        "proceeds": "288.00",
+        "basis": "202.00",
+        "gain": "86.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "4",
+            "cost": "202.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [
+      {
+        "event": "n6",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1.00",
+        "cost": "1.00"
+      },
+      {
+        "event": "n7",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1.00",
+        "cost": "1.00"
+      },
+      {
+        "event": "n8",
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "qty": "1",
+        "cost": "74.00"
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "b1",
+          "event": "t1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "BNB"
+        },
+        "qty": "7",
+        "cost": "70.00",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f0",
+          "event": "n7"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "393.00",
+        "cost": "393.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "298.00",
+        "cost": "298.00",
+        "acquired_at": "2026-01-04T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "t1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "2",
+        "cost": "101.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "n8"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "qty": "2",
+        "cost": "148.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "invalid_fee",
+        "severity": "error",
+        "at": "n7"
+      }
+    ]
+  }
+}

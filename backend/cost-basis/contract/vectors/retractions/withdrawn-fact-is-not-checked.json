@@ -41,6 +41,8 @@
   ],
   "expected": {
     "realizations": [],
+    "income": [],
+    "expenses": [],
     "open": [
       {
         "node": {

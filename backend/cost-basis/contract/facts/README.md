@@ -32,6 +32,6 @@ encoder, whose conformance vectors are ledger's (`ledger/contract/encoding/`).
 
 `exchange/1`, `transfer_in/1`, `transfer_out/1`, `transfer_link/1` (release `0.0.0`), and
 `lot_select/1`, `period_definition/1`, `method_election/1`, `retract/1`, `opening_balance/1`,
-`basis_declaration/1` and `price_observation/1` (release `0.1.0`: the engine reads them from `0.1.0`, writers emit them from
+`basis_declaration/1`, `price_observation/1`, `income/1` and `fee/1` (release `0.1.0`: the engine reads them from `0.1.0`, writers emit them from
 `0.2.0`). The rest of the spec's facts follow
 as vectors need them.

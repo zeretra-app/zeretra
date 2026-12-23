@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:income:1",
+  "title": "income/1",
+  "description": "qty of asset received into account as income (docs/cost-basis-model.md §9.3): staking, interest, an airdrop, mining, a fork, futures P&L, or other. It's an intake at fair value, and the value is recognized as income: in the reporting currency the value is the quantity; otherwise it's the price_observation for the income, its own valuation, then a venue's or an oracle's price, like an exchange with one side. Without one the value is unknown (missing_price).",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "income/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When it was received: the lot's acquisition date.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "account": {
+      "$ref": "urn:zeretra:facts:common#/$defs/account"
+    },
+    "asset": {
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "qty": {
+      "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+    },
+    "kind": {
+      "description": "What it is, for regimes and reporters; the neutral book treats every kind alike.",
+      "enum": [
+        "staking",
+        "interest",
+        "airdrop",
+        "mining",
+        "fork",
+        "futures_pnl",
+        "other"
+      ]
+    },
+    "accrued_at": {
+      "description": "When it was earned, if not when received. Read by regimes, not by the neutral book.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "valuation": {
+      "description": "The source's own value of what was received.",
+      "$ref": "urn:zeretra:facts:common#/$defs/amount"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "account",
+    "asset",
+    "qty",
+    "kind"
+  ],
+  "additionalProperties": false
+}

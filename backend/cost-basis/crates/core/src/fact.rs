@@ -216,6 +216,46 @@ pub enum Observer {
     Oracle,
 }
 
+/// What an `Income` is (§9.3). Read by regimes and reporters; the neutral book treats every kind
+/// alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IncomeKind {
+    Staking,
+    Interest,
+    Airdrop,
+    Mining,
+    Fork,
+    FuturesPnl,
+    Other,
+}
+
+impl IncomeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Staking => "staking",
+            Self::Interest => "interest",
+            Self::Airdrop => "airdrop",
+            Self::Mining => "mining",
+            Self::Fork => "fork",
+            Self::FuturesPnl => "futures_pnl",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "staking" => Self::Staking,
+            "interest" => Self::Interest,
+            "airdrop" => Self::Airdrop,
+            "mining" => Self::Mining,
+            "fork" => Self::Fork,
+            "futures_pnl" => Self::FuturesPnl,
+            "other" => Self::Other,
+            _ => return None,
+        })
+    }
+}
+
 /// What a fact says happened. One variant per fact kind the engine reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
@@ -283,6 +323,25 @@ pub enum Body {
         observer: Observer,
         for_event: Option<FactId>,
     },
+    /// `qty` of `asset` received into `account` at `occurred_at` as income (`income/1`, §9.3): an
+    /// intake at fair value. `accrued_at` is when it was earned, for regimes; `valuation` is the
+    /// source's own value of it.
+    Income {
+        account: AccountId,
+        asset: AssetId,
+        qty: Decimal,
+        kind: IncomeKind,
+        accrued_at: Option<Timestamp>,
+        valuation: Option<Amount>,
+    },
+    /// `qty` of `asset` paid from `account` as a fee (`fee/1`, §9.4). One naming an exchange or a
+    /// transfer out (`for_event`) is paid as part of it; any other is an expense at `occurred_at`.
+    Fee {
+        account: AccountId,
+        asset: AssetId,
+        qty: Decimal,
+        for_event: Option<FactId>,
+    },
 }
 
 /// One entry of a Spec ID choice: take `qty` of `asset` from the nodes of `origin`.
@@ -318,6 +377,8 @@ impl Fact {
             Body::OpeningBalance { .. } => "opening_balance/1",
             Body::BasisDeclaration { .. } => "basis_declaration/1",
             Body::PriceObservation { .. } => "price_observation/1",
+            Body::Income { .. } => "income/1",
+            Body::Fee { .. } => "fee/1",
         }
     }
 }

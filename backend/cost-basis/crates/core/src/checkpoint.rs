@@ -250,8 +250,8 @@ pub(crate) fn assets(checkpoint: &Checkpoint) -> BTreeSet<&crate::fact::AssetId>
 /// The facts a resume from a checkpoint cut at `cut` needs (the input contract, §14): every fact
 /// after the cut, every period definition and method election (a later fiscal period is checked
 /// against all earlier ones, and an election takes effect at its period's start, not when it was
-/// written), every link, selection, retraction, basis declaration or price observation naming
-/// one of those, and every fact those name, closed under both. A retraction counts whenever it was written; one naming only a fact folded
+/// written), every link, selection, retraction, basis declaration, price observation or fee
+/// naming one of those, and every fact those name, closed under both. A retraction counts whenever it was written; one naming only a fact folded
 /// before the cut has nothing left to change. The reference for what `ledger` sends; sending more
 /// is also correct.
 pub fn facts_to_resume<'a>(
@@ -266,6 +266,10 @@ pub fn facts_to_resume<'a>(
             Body::Retract { fact, .. } => vec![fact.clone()],
             Body::BasisDeclaration { intake, .. } => vec![intake.clone()],
             Body::PriceObservation {
+                for_event: Some(event),
+                ..
+            }
+            | Body::Fee {
                 for_event: Some(event),
                 ..
             } => vec![event.clone()],

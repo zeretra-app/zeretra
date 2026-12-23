@@ -11,6 +11,7 @@
 mod checkpoint;
 mod declaration;
 mod fact;
+mod fee;
 mod model;
 mod number;
 mod order;
@@ -27,12 +28,12 @@ pub use checkpoint::{
     CheckpointTransit, TransitPart, facts_to_resume,
 };
 pub use fact::{
-    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, Observer,
-    PeriodKind, Selected, Sequence, Timestamp, Transfer,
+    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, IncomeKind,
+    Observer, PeriodKind, Selected, Sequence, Timestamp, Transfer,
 };
 pub use model::{
-    Book, ComputeRequest, ComputeResult, Diagnostic, DiagnosticKind, Edge, Holding, InputError,
-    Method, Money, NodeId, Open, Origin, Realization, Scope, Severity,
+    Book, ComputeRequest, ComputeResult, Diagnostic, DiagnosticKind, Edge, Expense, Holding,
+    Income, InputError, Method, Money, NodeId, Open, Origin, Realization, Scope, Severity,
 };
 pub use num_bigint::{BigInt, Sign};
 pub use num_rational::BigRational;
@@ -77,8 +78,9 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
             .checkpoint
             .as_ref()
             .is_some_and(|c| c.elections.iter().any(|e| e.method == Method::SpecId));
+    let fees = fee::fees(&facts);
     let selections = if spec_id {
-        selection::selections(&facts, &request.assets)
+        selection::selections(&facts, &fees, &request.assets)
     } else {
         selection::Selections::default()
     };
@@ -92,6 +94,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         periods: &periods,
         declarations: &declarations,
         prices: &prices,
+        fees: &fees,
     };
     let start = request.checkpoint.as_ref().and_then(|c| c.cut.clone());
     let mut next_seq = 0;
@@ -101,6 +104,8 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     }
     let mut cut = start.clone();
     let mut realizations = Vec::new();
+    let mut income = Vec::new();
+    let mut expenses = Vec::new();
     let mut diagnostics = Vec::new();
     for (fact, at) in ordered {
         if start.as_ref().is_some_and(|s| at <= s) {
@@ -141,7 +146,9 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         let raised = std::mem::take(&mut plan.diagnostics);
         match plan::apply(&mut state, &fact.id, seq, plan) {
             Ok(done) => {
-                realizations.extend(done);
+                realizations.extend(done.realizations);
+                expenses.extend(done.expenses);
+                income.extend(done.income.map(|i| (fact.id.clone(), i)));
                 diagnostics.extend(raised);
             }
             Err(why) => {
@@ -161,6 +168,8 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     Ok(output::result(
         &state,
         realizations,
+        income,
+        expenses,
         diagnostics,
         checkpoint,
     ))
@@ -297,6 +306,18 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
                 }
             }
             Body::BasisDeclaration { cost, .. } => check(&cost.asset, Some(&cost.qty)),
+            Body::Income {
+                asset,
+                qty,
+                valuation,
+                ..
+            } => {
+                check(asset, Some(qty));
+                if let Some(v) = valuation {
+                    check(&v.asset, Some(&v.qty));
+                }
+            }
+            Body::Fee { asset, qty, .. } => check(asset, Some(qty)),
             Body::PriceObservation { asset, quote, .. } => {
                 check(asset, None);
                 check(quote, None);

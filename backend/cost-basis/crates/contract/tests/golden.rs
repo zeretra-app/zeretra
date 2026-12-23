@@ -82,6 +82,8 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
     let actual = render(&result, &assets, &reporting_currency);
     let expected = json!({
         "realizations": case.expected.realizations,
+        "income": case.expected.income,
+        "expenses": case.expected.expenses,
         "open": case.expected.open,
         "diagnostics": case.expected.diagnostics,
     });
@@ -89,7 +91,7 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         return Ok(());
     }
     let mut diff = String::new();
-    for key in ["realizations", "open", "diagnostics"] {
+    for key in ["realizations", "income", "expenses", "open", "diagnostics"] {
         if actual[key] != expected[key] {
             diff += &format!(
                 "{key}:\n  expected {}\n  actual   {}\n",
@@ -162,7 +164,13 @@ fn every_vector_resumes_at_every_cut() {
             realizations.extend(rest.realizations.iter().cloned());
             let mut diagnostics = prefix.diagnostics.clone();
             diagnostics.extend(rest.diagnostics.iter().cloned());
+            let mut income = prefix.income.clone();
+            income.extend(rest.income.iter().cloned());
+            let mut expenses = prefix.expenses.clone();
+            expenses.extend(rest.expenses.iter().cloned());
             if realizations != full.realizations
+                || income != full.income
+                || expenses != full.expenses
                 || diagnostics != full.diagnostics
                 || rest.open != full.open
                 || rest.checkpoint != full.checkpoint

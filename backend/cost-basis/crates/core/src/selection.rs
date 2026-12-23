@@ -2,6 +2,7 @@
 //! spend it's for. Only Spec ID books read them.
 
 use crate::fact::{AssetId, Body, Fact, FactId};
+use crate::fee::Fees;
 use crate::model::{Diagnostic, DiagnosticKind, Severity};
 use crate::number::to_units;
 use num_bigint::BigInt;
@@ -41,23 +42,29 @@ impl Selections {
 }
 
 /// The assets a fact can spend from: an exchange's give side and fee (and its get side when the
-/// fee is taken from it, which can exceed what arrives), a transfer out's asset.
-fn spent_assets(fact: &Fact) -> Option<BTreeSet<&AssetId>> {
-    match &fact.body {
+/// fee is taken from it, which can exceed what arrives), a transfer out's asset, a fee paid on
+/// its own, and the assets of the fees paid as part of an exchange or a transfer out (§9.4).
+fn spent_assets<'a>(fact: &'a Fact, fees: &'a Fees) -> Option<BTreeSet<&'a AssetId>> {
+    let mut assets = match &fact.body {
         Body::Exchange(x) => {
             let mut assets = BTreeSet::from([&x.give.asset]);
             if let Some(fee) = &x.fee {
                 assets.insert(&fee.asset);
             }
-            Some(assets)
+            assets
         }
-        Body::TransferOut(t) => Some(BTreeSet::from([&t.asset])),
-        _ => None,
-    }
+        Body::TransferOut(t) => BTreeSet::from([&t.asset]),
+        Body::Fee { asset, .. } if !fees.joined.contains(&fact.id) => BTreeSet::from([asset]),
+        _ => return None,
+    };
+    let joined = fees.by_event.get(&fact.id).into_iter().flatten();
+    assets.extend(joined.map(|(scope, _)| &scope.asset));
+    Some(assets)
 }
 
 pub(crate) fn selections(
     facts: &BTreeMap<&FactId, &Fact>,
+    fees: &Fees,
     scales: &BTreeMap<AssetId, u32>,
 ) -> Selections {
     let problem = |kind, at: &FactId| Diagnostic {
@@ -73,7 +80,11 @@ pub(crate) fn selections(
         let Body::LotSelect { spend, .. } = &fact.body else {
             continue;
         };
-        if facts.get(spend).and_then(|s| spent_assets(s)).is_some() {
+        if facts
+            .get(spend)
+            .and_then(|s| spent_assets(s, fees))
+            .is_some()
+        {
             by_spend.entry(spend).or_default().push(fact);
         } else {
             // Nothing spends, so nothing is blocked: the selection itself is the problem.
@@ -98,7 +109,7 @@ pub(crate) fn selections(
         let Body::LotSelect { selections, .. } = &select.body else {
             unreachable!("grouped LotSelects");
         };
-        let allowed = spent_assets(facts[spend]).expect("a spending fact");
+        let allowed = spent_assets(facts[spend], fees).expect("a spending fact");
         if selections.iter().any(|s| !allowed.contains(&s.asset)) {
             result.problems.insert(
                 select.id.clone(),

@@ -45,6 +45,8 @@ pub const KINDS: &[&str] = &[
     "opening_balance/1",
     "basis_declaration/1",
     "price_observation/1",
+    "income/1",
+    "fee/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -91,6 +93,12 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "price_observation/1" => serde_json::from_value::<PriceObservationV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "income/1" => serde_json::from_value::<IncomeV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "fee/1" => serde_json::from_value::<FeeV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -590,6 +598,84 @@ impl PriceObservationV1 {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IncomeV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: String,
+    asset: String,
+    qty: String,
+    kind: String,
+    accrued_at: Option<String>,
+    valuation: Option<AmountV1>,
+}
+
+impl IncomeV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::Income {
+            account: account(self.account)?,
+            asset: asset(self.asset)?,
+            qty: decimal(&self.qty)?,
+            kind: core::IncomeKind::parse(&self.kind).ok_or_else(|| {
+                FactError::Invalid(format!("unknown income kind {:?}", self.kind))
+            })?,
+            accrued_at: self
+                .accrued_at
+                .map(|t| instant("accrued_at", &t))
+                .transpose()?,
+            valuation: self.valuation.map(AmountV1::parse).transpose()?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeeV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: String,
+    asset: String,
+    qty: String,
+    for_event: Option<String>,
+}
+
+impl FeeV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::Fee {
+            account: account(self.account)?,
+            asset: asset(self.asset)?,
+            qty: decimal(&self.qty)?,
+            for_event: self
+                .for_event
+                .map(|e| fact_id("for_event", e))
+                .transpose()?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
 /// Parses a method's name: `fifo`, `lifo`, `hifo`, `avg` or `spec_id`.
 pub fn method(name: &str) -> Option<core::Method> {
     Some(match name {
@@ -602,9 +688,10 @@ pub fn method(name: &str) -> Option<core::Method> {
     })
 }
 
-/// Renders a result as JSON: `realizations`, `open` and `diagnostics` (the format is described in
-/// `contract/vectors/README.md`). Quantities are written at their asset's scale, money at the
-/// reporting currency's; an exact value is added beside a rounded one only when they differ.
+/// Renders a result as JSON: `realizations`, `income`, `expenses`, `open` and `diagnostics` (the
+/// format is described in `contract/vectors/README.md`). Quantities are written at their asset's
+/// scale, money at the reporting currency's; an exact value is added beside a rounded one only
+/// when they differ.
 pub fn render(
     result: &ComputeResult,
     assets: &BTreeMap<AssetId, u32>,
@@ -638,6 +725,36 @@ pub fn render(
                 .collect();
             if !flags.is_empty() {
                 out.insert("flags".into(), json!(flags));
+            }
+            Value::Object(out)
+        }).collect::<Vec<_>>(),
+        "income": result.income.iter().map(|i| {
+            let mut out = Map::new();
+            out.insert("event".into(), i.event.as_str().into());
+            out.insert("scope".into(), scope(&i.scope));
+            out.insert("qty".into(), r.qty(&i.scope.asset, &i.qty).into());
+            out.insert("kind".into(), i.kind.as_str().into());
+            if let Some(at) = &i.accrued_at {
+                out.insert("accrued_at".into(), at.as_str().into());
+            }
+            r.money(&mut out, "value", i.value.as_ref());
+            let flags: Vec<&str> = [(i.value.is_none(), "incomplete"), (i.override_valued, "override_valued")]
+                .into_iter()
+                .filter_map(|(set, name)| set.then_some(name))
+                .collect();
+            if !flags.is_empty() {
+                out.insert("flags".into(), json!(flags));
+            }
+            Value::Object(out)
+        }).collect::<Vec<_>>(),
+        "expenses": result.expenses.iter().map(|e| {
+            let mut out = Map::new();
+            out.insert("event".into(), e.event.as_str().into());
+            out.insert("scope".into(), scope(&e.scope));
+            out.insert("qty".into(), r.qty(&e.scope.asset, &e.qty).into());
+            r.money(&mut out, "cost", e.cost.as_ref());
+            if e.cost.is_none() {
+                out.insert("flags".into(), json!(["incomplete"]));
             }
             Value::Object(out)
         }).collect::<Vec<_>>(),

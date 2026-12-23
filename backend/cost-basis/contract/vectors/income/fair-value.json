@@ -1,0 +1,295 @@
+{
+  "description": "Income is an intake at fair value, recognized as income: the quantity in the reporting currency, else its own valuation or an observed price (a user's override flagged), converted when needed, and unknown without one.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    },
+    {
+      "id": "ABC",
+      "scale": 0
+    },
+    {
+      "id": "EUR",
+      "scale": 2
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "income/1",
+      "id": "i1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "10.00",
+      "kind": "interest"
+    },
+    {
+      "schema_version": "income/1",
+      "id": "i2",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "2",
+      "kind": "staking",
+      "valuation": {
+        "asset": "USD",
+        "qty": "30.00"
+      }
+    },
+    {
+      "schema_version": "income/1",
+      "id": "i3",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "1",
+      "kind": "airdrop",
+      "accrued_at": "2026-01-01T00:00:00.000000Z"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p31",
+      "occurred_at": "2026-01-03T01:00:00.000000Z",
+      "source": "oracle",
+      "asset": "XYZ",
+      "quote": "USD",
+      "price": "20",
+      "observer": "oracle",
+      "for_event": "i3"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p32",
+      "occurred_at": "2026-01-03T01:00:00.000000Z",
+      "source": "user",
+      "asset": "XYZ",
+      "quote": "USD",
+      "price": "25",
+      "observer": "user",
+      "for_event": "i3"
+    },
+    {
+      "schema_version": "income/1",
+      "id": "i4",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "ABC",
+      "qty": "5",
+      "kind": "mining"
+    },
+    {
+      "schema_version": "income/1",
+      "id": "i5",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "3",
+      "kind": "fork",
+      "valuation": {
+        "asset": "EUR",
+        "qty": "10.00"
+      }
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p5",
+      "occurred_at": "2026-01-05T01:00:00.000000Z",
+      "source": "exchange",
+      "asset": "EUR",
+      "quote": "USD",
+      "price": "1.2",
+      "observer": "exchange",
+      "for_event": "i5"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "s1",
+      "occurred_at": "2026-01-06T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "4"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "s1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "4",
+        "proceeds": "100.00",
+        "basis": "59.00",
+        "gain": "41.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "i2"
+            },
+            "qty": "2",
+            "cost": "30.00"
+          },
+          {
+            "node": {
+              "origin": "i3"
+            },
+            "qty": "1",
+            "cost": "25.00"
+          },
+          {
+            "node": {
+              "origin": "i5"
+            },
+            "qty": "1",
+            "cost": "4.00"
+          }
+        ]
+      }
+    ],
+    "income": [
+      {
+        "event": "i1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "10.00",
+        "kind": "interest",
+        "value": "10.00"
+      },
+      {
+        "event": "i2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "2",
+        "kind": "staking",
+        "value": "30.00"
+      },
+      {
+        "event": "i3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "1",
+        "kind": "airdrop",
+        "accrued_at": "2026-01-01T00:00:00.000000Z",
+        "value": "25.00",
+        "flags": [
+          "override_valued"
+        ]
+      },
+      {
+        "event": "i4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "ABC"
+        },
+        "qty": "5",
+        "kind": "mining",
+        "flags": [
+          "incomplete"
+        ]
+      },
+      {
+        "event": "i5",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "3",
+        "kind": "fork",
+        "value": "12.00"
+      }
+    ],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "i4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "ABC"
+        },
+        "qty": "5",
+        "acquired_at": "2026-01-04T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "i1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "10.00",
+        "cost": "10.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "s1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "cost": "100.00",
+        "acquired_at": "2026-01-06T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "i5",
+          "event": "s1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "2",
+        "cost": "8.00",
+        "acquired_at": "2026-01-05T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "missing_price",
+        "severity": "error",
+        "at": "i4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "ABC"
+        },
+        "qty": "5"
+      }
+    ]
+  }
+}

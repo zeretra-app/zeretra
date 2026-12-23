@@ -6,8 +6,8 @@ use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use zeretra_cost_basis_core::{
     AccountId, Amount, AssetId, BigInt, BigRational, Body, Book, Checkpoint, ComputeRequest,
-    ComputeResult, Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, Method, Observer,
-    PeriodKind, Scope, Selected, Timestamp, Transfer, compute, facts_to_resume,
+    ComputeResult, Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, IncomeKind,
+    Method, Observer, PeriodKind, Scope, Selected, Timestamp, Transfer, compute, facts_to_resume,
 };
 
 const METHODS: [Method; 5] = [
@@ -65,6 +65,20 @@ enum Op {
         by_get: bool,
         valued: bool,
     },
+    /// A fee of `qty` USD cents (`usd`) or XYZ units, on its own: paid as part of the previous
+    /// op's event when it `joins` it, else an expense.
+    Pay {
+        acct: usize,
+        qty: u64,
+        usd: bool,
+        joins: bool,
+    },
+    /// XYZ received as income: valued by its source at `cents_each` per unit, or not valued.
+    Earn {
+        acct: usize,
+        units: u64,
+        cents_each: Option<u64>,
+    },
 }
 
 fn op(price: Option<u64>, gifts: bool, lossy: bool) -> impl Strategy<Value = Op> {
@@ -104,7 +118,33 @@ fn op(price: Option<u64>, gifts: bool, lossy: bool) -> impl Strategy<Value = Op>
             })
             .boxed(),
     ];
+    if lossy {
+        ops.push(
+            (
+                0usize..2,
+                1u64..5_000,
+                any::<bool>(),
+                prop::bool::weighted(0.8),
+            )
+                .prop_map(|(acct, qty, usd, joins)| Op::Pay {
+                    acct,
+                    qty: if usd { qty } else { qty % 5 + 1 },
+                    usd,
+                    joins,
+                })
+                .boxed(),
+        );
+    }
     if gifts {
+        ops.push(
+            (0usize..2, 1u64..50, prop::option::of(1u64..50_000))
+                .prop_map(|(acct, units, cents_each)| Op::Earn {
+                    acct,
+                    units,
+                    cents_each,
+                })
+                .boxed(),
+        );
         ops.push(
             (0usize..2, 1u64..50)
                 .prop_map(|(acct, units)| Op::Gift { acct, units })
@@ -167,6 +207,11 @@ fn account(i: usize) -> AccountId {
 
 fn usd() -> AssetId {
     AssetId::new("USD").unwrap()
+}
+
+/// `usd()`, where a binding named `usd` shadows it.
+fn usd_asset() -> AssetId {
+    usd()
 }
 
 fn xyz() -> AssetId {
@@ -333,6 +378,48 @@ fn facts(ops: &[Op]) -> Vec<Fact> {
                 }
                 out.push(fact(i, "", swap));
             }
+            Op::Pay {
+                acct,
+                qty,
+                usd,
+                joins,
+            } => {
+                let (asset, qty) = if usd {
+                    (usd_asset(), cents(qty))
+                } else {
+                    (xyz(), whole(qty))
+                };
+                let for_event = (joins && i > 0).then(|| match ops[i - 1] {
+                    Op::Move { .. } => id(format!("f{:03}o", i - 1)),
+                    _ => id(format!("f{:03}", i - 1)),
+                });
+                out.push(fact(
+                    i,
+                    "",
+                    Body::Fee {
+                        account: account(acct),
+                        asset,
+                        qty,
+                        for_event,
+                    },
+                ));
+            }
+            Op::Earn {
+                acct,
+                units,
+                cents_each,
+            } => out.push(fact(
+                i,
+                "",
+                Body::Income {
+                    account: account(acct),
+                    asset: xyz(),
+                    qty: whole(units),
+                    kind: IncomeKind::Staking,
+                    accrued_at: None,
+                    valuation: cents_each.map(|c| amount(usd(), cents(units * c))),
+                },
+            )),
         }
     }
     out
@@ -817,7 +904,16 @@ fn balances(ops: &[Op]) -> BTreeMap<Scope, i128> {
         let v = b.entry(s).or_default();
         *v = (*v + q).max(0);
     };
-    for op in ops {
+    // A fee joined to a transfer is paid with its out, before the in arrives.
+    let paid_with_move = |i: usize| {
+        i > 0
+            && matches!(ops[i], Op::Pay { joins: true, .. })
+            && matches!(ops[i - 1], Op::Move { .. })
+    };
+    for (i, op) in ops.iter().enumerate() {
+        if paid_with_move(i) {
+            continue;
+        }
         match *op {
             Op::Fund { acct, cents } => add(scope(acct, usd()), cents as i128),
             Op::Buy {
@@ -840,6 +936,12 @@ fn balances(ops: &[Op]) -> BTreeMap<Scope, i128> {
                 from, units, lost, ..
             } => {
                 add(scope(from, xyz()), -(units as i128));
+                if let Some(Op::Pay { acct, qty, usd, .. }) =
+                    ops.get(i + 1).filter(|_| paid_with_move(i + 1))
+                {
+                    let asset = if *usd { usd_asset() } else { xyz() };
+                    add(scope(*acct, asset), -(*qty as i128));
+                }
                 add(scope(1 - from, xyz()), (units - lost) as i128);
             }
             Op::Gift { acct, units } | Op::Open { acct, units, .. } => {
@@ -852,6 +954,11 @@ fn balances(ops: &[Op]) -> BTreeMap<Scope, i128> {
                 add(scope(acct, xyz()), -(units as i128));
                 add(scope(acct, abc()), got as i128);
             }
+            Op::Pay { acct, qty, usd, .. } => {
+                let asset = if usd { usd_asset() } else { xyz() };
+                add(scope(acct, asset), -(qty as i128));
+            }
+            Op::Earn { acct, units, .. } => add(scope(acct, xyz()), units as i128),
         }
     }
     b
@@ -920,7 +1027,39 @@ fn feasible(ops: Vec<Op>) -> Vec<Op> {
                     }
                 })
             }
-            Op::Gift { .. } | Op::Withdraw { .. } | Op::Open { .. } | Op::Swap { .. } => None,
+            // Only what's there; never with a sale, whose fees come off the proceeds: the cost
+            // of every fee kept is then in what's open, what was realized, or an expense.
+            Op::Pay {
+                acct,
+                qty,
+                usd,
+                joins,
+            } => {
+                let joins = joins && !matches!(out.last(), Some(Op::Sell { .. }));
+                // A fee joined to a transfer is paid with its out, before the in arrives.
+                let arriving = match out.last() {
+                    Some(&Op::Move {
+                        from, units, lost, ..
+                    }) if joins && !usd && acct == 1 - from => units - lost,
+                    _ => 0,
+                };
+                let have = b.entry((acct, usd)).or_default();
+                let qty = qty.min(have.saturating_sub(arriving));
+                (qty > 0).then(|| {
+                    *have -= qty;
+                    Op::Pay {
+                        acct,
+                        qty,
+                        usd,
+                        joins,
+                    }
+                })
+            }
+            Op::Gift { .. }
+            | Op::Withdraw { .. }
+            | Op::Open { .. }
+            | Op::Swap { .. }
+            | Op::Earn { .. } => None,
         };
         out.extend(op);
     }
@@ -932,6 +1071,8 @@ fn feasible(ops: Vec<Op>) -> Vec<Op> {
 fn in_pieces(method: Method, facts: &[Fact], cuts: &[Timestamp], minimal: bool) -> ComputeResult {
     let mut checkpoint = None;
     let mut realizations = Vec::new();
+    let mut income = Vec::new();
+    let mut expenses = Vec::new();
     let mut diagnostics = Vec::new();
     let mut ends: Vec<Option<Timestamp>> = cuts.iter().cloned().map(Some).collect();
     ends.push(None);
@@ -948,6 +1089,8 @@ fn in_pieces(method: Method, facts: &[Fact], cuts: &[Timestamp], minimal: bool) 
         req.checkpoint = checkpoint.take();
         let piece = compute(&req).expect("resumable");
         realizations.extend(piece.realizations.iter().cloned());
+        income.extend(piece.income.iter().cloned());
+        expenses.extend(piece.expenses.iter().cloned());
         diagnostics.extend(piece.diagnostics.iter().cloned());
         checkpoint = Some(piece.checkpoint.clone());
         last = Some(piece);
@@ -955,6 +1098,8 @@ fn in_pieces(method: Method, facts: &[Fact], cuts: &[Timestamp], minimal: bool) 
     let last = last.expect("at least one piece");
     ComputeResult {
         realizations,
+        income,
+        expenses,
         open: last.open,
         diagnostics,
         checkpoint: last.checkpoint,
@@ -1024,7 +1169,8 @@ proptest! {
     }
 
     /// With every cost known and nothing leaving tracking, cost is neither created nor lost:
-    /// what's open plus what was realized equals what came in.
+    /// what's open, plus what was realized, plus what was paid as expenses, equals what came in.
+    /// Fees are paid with buys and transfers (capitalized) or on their own (expenses).
     #[test]
     fn cost_is_conserved(ops in history(None, false, true), method in automatic()) {
         let ops = feasible(ops);
@@ -1044,7 +1190,9 @@ proptest! {
         let open: BigRational = result.open.iter().map(|o| o.cost.clone().unwrap().exact).sum();
         let realized: BigRational =
             result.realizations.iter().map(|r| r.basis.clone().unwrap().exact).sum();
-        prop_assert_eq!(open + realized, came_in);
+        let expensed: BigRational =
+            result.expenses.iter().map(|e| e.cost.clone().unwrap().exact).sum();
+        prop_assert_eq!(open + realized + expensed, came_in);
     }
 
     /// When every intake has the same unit cost, the method can't matter (§22).
@@ -1331,6 +1479,118 @@ proptest! {
         prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &cut_picks), minimal), full);
     }
 
+    /// A fee recorded on its own and naming an exchange is paid exactly like the exchange's own
+    /// fee (§9.4): any exchange given a fee in any asset, recorded inline or as one or two `Fee`
+    /// facts written at any second, gives the same realizations, income, expenses, open nodes
+    /// and diagnostics.
+    #[test]
+    fn a_separate_fee_is_paid_like_the_events_own(
+        ops in history(None, true, true),
+        method in method(),
+        picks in prop::collection::vec(
+            (prop::option::of((0usize..3, 1u64..5_000)), any::<bool>(), 0usize..400),
+            40,
+        ),
+    ) {
+        let mut separate = facts(&ops);
+        let mut inline = separate.clone();
+        for (i, op) in ops.iter().enumerate() {
+            let acct = match *op {
+                Op::Buy { acct, .. } | Op::Sell { acct, .. } | Op::Swap { acct, .. } => acct,
+                _ => continue,
+            };
+            let (Some((asset, qty)), split, written) = picks[i] else { continue };
+            let (asset, qty, part): (AssetId, u64, fn(u64) -> Decimal) = match asset {
+                0 => (usd(), qty, cents),
+                1 => (xyz(), qty % 5 + 1, whole),
+                _ => (abc(), qty % 5 + 1, whole),
+            };
+            let event = id(format!("f{i:03}"));
+            let f = inline.iter_mut().find(|f| f.id == event).expect("the exchange");
+            let Body::Exchange(x) = &mut f.body else { unreachable!() };
+            x.fee = Some(Amount { asset: asset.clone(), qty: part(qty) });
+            let parts = if split && qty > 1 { vec![qty / 2, qty - qty / 2] } else { vec![qty] };
+            for (n, q) in parts.into_iter().enumerate() {
+                separate.push(Fact {
+                    id: id(format!("n{i:03}-{n}")),
+                    occurred_at: at(written),
+                    source: "test".into(),
+                    source_sequence: None,
+                    body: Body::Fee {
+                        account: account(acct),
+                        asset: asset.clone(),
+                        qty: part(q),
+                        for_event: Some(event.clone()),
+                    },
+                });
+            }
+        }
+        let (got, want) = (run(method, separate), run(method, inline));
+        prop_assert_eq!(got.realizations, want.realizations);
+        prop_assert_eq!(got.income, want.income);
+        prop_assert_eq!(got.expenses, want.expenses);
+        prop_assert_eq!(got.open, want.open);
+        prop_assert_eq!(got.diagnostics, want.diagnostics);
+    }
+
+    /// Income is an intake at fair value (§9.3): every valued income, its value given by its
+    /// own valuation or by a price observed for it (by any observer, written at any second), gives
+    /// the same books as an opening balance of the same ID with that basis, and is recognized at
+    /// that value, flagged when a user's override gave it.
+    #[test]
+    fn income_is_an_opening_balance_at_fair_value(
+        ops in history(None, true, true),
+        method in method(),
+        picks in prop::collection::vec((0usize..4, 0usize..400), 40),
+    ) {
+        let mut earned = facts(&ops);
+        let mut opened = earned.clone();
+        let mut valued = BTreeMap::new();
+        for (i, op) in ops.iter().enumerate() {
+            let Op::Earn { acct, units, cents_each: Some(c) } = *op else { continue };
+            let event = id(format!("f{i:03}"));
+            let (by, written) = picks[i];
+            let mut by_user = false;
+            if by > 0 {
+                // Priced by an observation instead of its own valuation.
+                let f = earned.iter_mut().find(|f| f.id == event).expect("the income");
+                let Body::Income { valuation, .. } = &mut f.body else { unreachable!() };
+                *valuation = None;
+                let observer = OBSERVERS[by - 1];
+                by_user = observer == Observer::User;
+                earned.push(observation(
+                    &format!("p{i}"), xyz(), usd(), cents(c), observer, Some(&event), at(written),
+                ));
+            }
+            let f = opened.iter_mut().find(|f| f.id == event).expect("the income");
+            f.body = Body::OpeningBalance {
+                account: account(acct),
+                asset: xyz(),
+                qty: whole(units),
+                basis: Some(Amount { asset: usd(), qty: cents(units * c) }),
+                acquired_at: None,
+            };
+            valued.insert(event, (BigRational::new((units * c).into(), 100.into()), by_user));
+        }
+        let (got, want) = (run(method, earned), run(method, opened));
+        prop_assert_eq!(got.realizations, want.realizations);
+        prop_assert_eq!(got.expenses, want.expenses);
+        prop_assert_eq!(got.open, want.open);
+        prop_assert_eq!(got.diagnostics, want.diagnostics);
+        let mut rest = Vec::new();
+        for income in got.income {
+            match valued.remove(&income.event) {
+                Some((value, by_user)) => {
+                    prop_assert_eq!(income.value.map(|v| v.exact), Some(value));
+                    prop_assert_eq!(income.override_valued, by_user);
+                }
+                None => rest.push(income),
+            }
+        }
+        prop_assert!(valued.is_empty(), "not recognized: {:?}", valued);
+        prop_assert_eq!(rest, want.income);
+    }
+
     /// Withdrawing a fact is leaving it out (§3.4): a history with retraction chains, elections
     /// included, gives exactly what the history without the withdrawn facts and the retractions
     /// gives, checkpoint included. Retracting a retraction brings its fact back.
@@ -1511,7 +1771,9 @@ proptest! {
         let open: BigRational = result.open.iter().map(|o| o.cost.clone().unwrap().exact).sum();
         let realized: BigRational =
             result.realizations.iter().map(|r| r.basis.clone().unwrap().exact).sum();
-        prop_assert_eq!(open + realized, came_in);
+        let expensed: BigRational =
+            result.expenses.iter().map(|e| e.cost.clone().unwrap().exact).sum();
+        prop_assert_eq!(open + realized + expensed, came_in);
     }
 
     /// Periods change no holding (§13): with any periods added, realizations, open nodes and every

@@ -6,7 +6,7 @@
 //! construction: each node is spent whole, exactly once, its remainder's cost is the node's cost
 //! minus what was consumed, and every consumed cost is routed to exactly one destination.
 
-use crate::fact::{AccountId, AssetId, FactId, Timestamp};
+use crate::fact::{AccountId, AssetId, FactId, IncomeKind, Timestamp};
 use crate::model::{Diagnostic, Holding, Method, NodeId, Origin, Scope};
 use crate::number::{Cost, add, share, units_value};
 use num_bigint::BigInt;
@@ -166,9 +166,11 @@ pub(crate) enum Route {
     Deduct(usize),
     /// Into created nodes, split in proportion to the weights.
     Into(Vec<(usize, BigInt)>),
-    /// Into transit group `i` of the plan's transit.
-    Transit(usize),
-    /// Out of tracking: an external sink or an expense.
+    /// Into the plan's transit groups, split in proportion to the weights.
+    Transit(Vec<(usize, BigInt)>),
+    /// Into the cost of expense `i`: a fee nothing carries (§9.4).
+    Expense(usize),
+    /// Out of tracking, to an external sink: a dangling transfer out, or into a blocked scope.
     External,
     /// Not decided yet; never valid in a finished plan.
     Pending,
@@ -206,12 +208,37 @@ pub(crate) struct Realize {
     pub override_valued: bool,
 }
 
+/// Cost leaving tracking as an expense, from `scope`: the slices routed to it, plus `taken` units
+/// paid from what arrived before it was held, at their value `fresh`.
+#[derive(Clone, Debug)]
+pub(crate) struct ExpenseEntry {
+    pub scope: Scope,
+    pub qty: BigInt,
+    pub taken: BigInt,
+    pub fresh: Cost,
+    /// What was paid couldn't be spent (its scope is blocked): the cost is unknown.
+    pub unknown: bool,
+}
+
+/// Income an event recognizes (§9.3).
+#[derive(Clone, Debug)]
+pub(crate) struct IncomeEntry {
+    pub scope: Scope,
+    pub qty: BigInt,
+    pub kind: IncomeKind,
+    pub accrued_at: Option<Timestamp>,
+    pub value: Cost,
+    pub override_valued: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum TransitOut {
-    /// Groups (origin, acquired_at, arriving qty) for the transfer_in `into`.
+    /// Groups (origin, acquired_at, arriving qty) for the transfer_in `into`. `unknown`: a fee
+    /// paid as part of the transfer couldn't be spent, so what arrives has unknown cost.
     Groups {
         into: FactId,
         groups: Vec<(Origin, Timestamp, BigInt)>,
+        unknown: bool,
     },
     Blocked {
         into: FactId,
@@ -227,6 +254,8 @@ pub(crate) struct Plan {
     /// The transfer_in whose transit this plan receives.
     pub transit_in: Option<FactId>,
     pub block: Vec<Scope>,
+    pub expenses: Vec<ExpenseEntry>,
+    pub income: Option<IncomeEntry>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -240,6 +269,23 @@ pub(crate) struct RawRealization {
     pub basis: Cost,
     pub edges: Vec<(Holding, BigInt, Cost)>,
     pub override_valued: bool,
+}
+
+/// An expense as the fold produces it, before rounding.
+#[derive(Clone, Debug)]
+pub(crate) struct RawExpense {
+    pub event: FactId,
+    pub scope: Scope,
+    pub qty: BigInt,
+    pub cost: Cost,
+}
+
+/// What applying a plan produced.
+#[derive(Debug, Default)]
+pub(crate) struct Applied {
+    pub realizations: Vec<RawRealization>,
+    pub expenses: Vec<RawExpense>,
+    pub income: Option<IncomeEntry>,
 }
 
 /// One spend with everything computed: what it consumes, at what cost per slice.
@@ -260,7 +306,7 @@ pub(crate) fn apply(
     event: &FactId,
     seq: usize,
     plan: Plan,
-) -> Result<Vec<RawRealization>, String> {
+) -> Result<Applied, String> {
     // Pass 1: validate and compute, without changing anything.
     let mut computed = Vec::with_capacity(plan.spends.len());
     let mut spent: BTreeSet<(&Scope, &Source)> = BTreeSet::new();
@@ -339,9 +385,15 @@ pub(crate) fn apply(
         _ => 0,
     };
     let mut transit_costs: Vec<Cost> = vec![Some(BigRational::zero()); transit_groups];
+    let mut expense_costs: Vec<Cost> = plan
+        .expenses
+        .iter()
+        .map(|e| e.fresh.clone().filter(|_| !e.unknown))
+        .collect();
     let mut basis: Vec<Cost> = vec![Some(BigRational::zero()); plan.realize.len()];
     let mut deduct: Vec<Cost> = vec![Some(BigRational::zero()); plan.realize.len()];
     let mut edges: Vec<Vec<(Holding, BigInt, Cost)>> = vec![Vec::new(); plan.realize.len()];
+    let mut expensed: Vec<BigInt> = vec![BigInt::zero(); plan.expenses.len()];
     for (spend, done) in plan.spends.iter().zip(&computed) {
         for (slice, cost) in spend.slices.iter().zip(&done.slice_costs) {
             let bad = || format!("route {:?} is out of range", slice.to);
@@ -376,9 +428,23 @@ pub(crate) fn apply(
                         *c = add(c, &share(cost, w, &total));
                     }
                 }
-                Route::Transit(g) => {
-                    let t = transit_costs.get_mut(*g).ok_or_else(bad)?;
-                    *t = add(t, cost);
+                Route::Transit(weights) => {
+                    let total: BigInt = weights.iter().map(|(_, w)| w).sum();
+                    if weights.is_empty() || !total.is_positive() {
+                        return Err("a Transit route without weight".into());
+                    }
+                    for (g, w) in weights {
+                        let t = transit_costs.get_mut(*g).ok_or_else(bad)?;
+                        *t = add(t, &share(cost, w, &total));
+                    }
+                }
+                Route::Expense(e) => {
+                    let c = expense_costs.get_mut(*e).ok_or_else(bad)?;
+                    *c = add(c, cost);
+                    if plan.expenses[*e].scope != spend.scope {
+                        return Err("an expense slice from another scope".into());
+                    }
+                    expensed[*e] += &slice.qty;
                 }
                 Route::External => {}
                 Route::Pending => return Err("a slice has no route".into()),
@@ -386,6 +452,15 @@ pub(crate) fn apply(
         }
     }
 
+    for (e, qty) in plan.expenses.iter().zip(&expensed) {
+        let mismatch = !e.unknown && qty != &(&e.qty - &e.taken);
+        if mismatch || !e.qty.is_positive() {
+            return Err(format!(
+                "expense in {:?} doesn't match what was spent",
+                e.scope
+            ));
+        }
+    }
     for (create, cost) in plan.creates.iter().zip(&create_costs) {
         if state.blocked.contains(&create.scope) {
             return Err(format!("creates in blocked scope {:?}", create.scope));
@@ -519,7 +594,11 @@ pub(crate) fn apply(
         state.transit.remove(into);
     }
     match plan.transit_out {
-        Some(TransitOut::Groups { into, groups }) => {
+        Some(TransitOut::Groups {
+            into,
+            groups,
+            unknown,
+        }) => {
             let groups = groups
                 .into_iter()
                 .zip(transit_costs)
@@ -527,7 +606,7 @@ pub(crate) fn apply(
                     origin,
                     acquired_at,
                     qty,
-                    cost,
+                    cost: cost.filter(|_| !unknown),
                 })
                 .collect();
             state.transit.insert(into, Transit::Groups(groups));
@@ -539,7 +618,18 @@ pub(crate) fn apply(
     }
     state.blocked.extend(plan.block);
 
-    Ok(plan
+    let expenses = plan
+        .expenses
+        .into_iter()
+        .zip(expense_costs)
+        .map(|(e, cost)| RawExpense {
+            event: event.clone(),
+            scope: e.scope,
+            qty: e.qty,
+            cost,
+        })
+        .collect();
+    let realizations = plan
         .realize
         .into_iter()
         .zip(basis)
@@ -557,7 +647,12 @@ pub(crate) fn apply(
             basis,
             edges,
         })
-        .collect())
+        .collect();
+    Ok(Applied {
+        realizations,
+        expenses,
+        income: plan.income,
+    })
 }
 
 /// A scope's holdings before anything enters it.

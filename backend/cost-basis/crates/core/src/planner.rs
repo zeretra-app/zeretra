@@ -4,23 +4,25 @@
 //! Neutral rules this slice settles (each in the spec's decisions log):
 //! - A fee is spent like any holding and doesn't realize. Its cost goes into the basis of what the
 //!   fill acquires; when nothing non-reporting is acquired, it reduces the proceeds instead; when
-//!   neither exists, it leaves tracking as an expense. A fee in the get asset is taken from what
-//!   arrives.
+//!   neither exists, it's an expense. A fee in the get asset is taken from what arrives. A `Fee`
+//!   naming an exchange or a transfer out is paid exactly like its own fee (§9.4).
 //! - A wrap or migration into the reporting currency is a trade: a reporting-currency node's cost
 //!   is always its quantity, so basis can't be carried into it.
 //! - A linked transfer that arrives with less than left carries all the basis (the difference was
-//!   a fee), split across the arriving quantity; in the reporting currency the difference leaves
-//!   tracking. One that arrives with more brings the excess as an intake of unknown basis.
+//!   a fee), split across the arriving quantity; in the reporting currency the difference is an
+//!   expense. One that arrives with more brings the excess as an intake of unknown basis.
 
 use crate::declaration::Declarations;
 use crate::fact::{
     Amount, AssetId, Body, Exchange, ExchangeKind, Fact, FactId, Timestamp, Transfer,
 };
+use crate::fee::Fees;
 use crate::model::{Diagnostic, DiagnosticKind, Method, NodeId, Origin, Scope, Severity};
 use crate::number::{apportion, decimal_value, to_units, units_value};
 use crate::order::Links;
 use crate::plan::{
-    Create, Holdings, Lot, Plan, Realize, Route, Slice, Source, Spend, State, Transit, TransitOut,
+    Create, ExpenseEntry, Holdings, IncomeEntry, Lot, Plan, Realize, Route, Slice, Source, Spend,
+    State, Transit, TransitOut,
 };
 use crate::price::{Priced, Prices};
 use crate::selection::Selections;
@@ -37,6 +39,7 @@ pub(crate) struct Ctx<'a> {
     pub periods: &'a crate::period::Periods,
     pub declarations: &'a Declarations,
     pub prices: &'a Prices,
+    pub fees: &'a Fees,
 }
 
 /// One consumed part of a pick, in the order the matcher chose.
@@ -109,6 +112,42 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
                 plan.diagnostics.push(problem.clone());
             }
         }
+        Body::Fee {
+            account,
+            asset,
+            qty,
+            ..
+        } => {
+            // A fee joined to an event was paid with it (§9.4).
+            if !ctx.fees.joined.contains(&fact.id) {
+                if let Some(problem) = ctx.fees.problems.get(&fact.id) {
+                    plan.diagnostics.push(problem.clone());
+                }
+                let scope = Scope {
+                    account: account.clone(),
+                    asset: asset.clone(),
+                };
+                let fees = BTreeMap::from([(scope, units(state, asset, qty))]);
+                pay(state, ctx, fact, fees, &FeeTo::Expense, &mut plan);
+            }
+        }
+        Body::Income {
+            account,
+            asset,
+            qty,
+            kind,
+            accrued_at,
+            valuation,
+        } => income(
+            state,
+            ctx,
+            fact,
+            (account, asset, qty),
+            *kind,
+            accrued_at,
+            valuation,
+            &mut plan,
+        ),
         Body::MethodElection { .. } => unreachable!("the core folds elections itself"),
         Body::Retract { .. } => unreachable!("retractions are resolved before the fold"),
     }
@@ -380,7 +419,7 @@ fn spec_id<'l>(
 
 /// Lays `segments` (quantities with their routes, in order) over the picked parts: one spend per
 /// part, sliced where a segment ends. The segments must add up to the parts.
-fn route(scope: &Scope, parts: &[Part], segments: Vec<(BigInt, Route)>) -> Vec<Spend> {
+fn route_parts(scope: &Scope, parts: &[Part], segments: Vec<(BigInt, Route)>) -> Vec<Spend> {
     let mut spends: Vec<Spend> = parts
         .iter()
         .map(|p| Spend {
@@ -465,6 +504,121 @@ fn carry(
     out
 }
 
+/// Where the fees an event pays go (§9, §9.4).
+#[derive(Clone)]
+enum FeeTo {
+    /// Into created nodes, by weight.
+    Into(Vec<(usize, BigInt)>),
+    /// Off the proceeds of realization `i`.
+    Deduct(usize),
+    /// Into the plan's transit groups, by weight.
+    Transit(Vec<(usize, BigInt)>),
+    /// An expense: nothing the event creates can carry it.
+    Expense,
+    /// Into a blocked scope: out of tracking.
+    External,
+}
+
+impl FeeTo {
+    /// The route for `qty` of a fee paid from `scope`; an expense gets its entry, one per scope.
+    fn route(&self, plan: &mut Plan, scope: &Scope, qty: &BigInt) -> Route {
+        match self {
+            Self::Into(w) => Route::Into(w.clone()),
+            Self::Deduct(r) => Route::Deduct(*r),
+            Self::Transit(w) => Route::Transit(w.clone()),
+            Self::External => Route::External,
+            Self::Expense => Route::Expense(expense(plan, scope, qty)),
+        }
+    }
+
+    /// What a fee that couldn't be spent (its scope is blocked) leaves unknown. Returns whether
+    /// it's the transit's cost.
+    fn unpaid(&self, plan: &mut Plan, scope: &Scope, qty: &BigInt) -> bool {
+        match self {
+            Self::Into(w) => {
+                for (n, _) in w {
+                    plan.creates[*n].fresh = None;
+                }
+            }
+            Self::Deduct(r) => plan.realize[*r].proceeds = None,
+            Self::Transit(_) => return true,
+            Self::Expense => {
+                let e = expense(plan, scope, qty);
+                plan.expenses[e].unknown = true;
+            }
+            Self::External => {}
+        }
+        false
+    }
+}
+
+/// The plan's expense entry for `scope`, made or grown by `qty`.
+fn expense(plan: &mut Plan, scope: &Scope, qty: &BigInt) -> usize {
+    if let Some(e) = plan.expenses.iter().position(|e| &e.scope == scope) {
+        plan.expenses[e].qty += qty;
+        return e;
+    }
+    plan.expenses.push(ExpenseEntry {
+        scope: scope.clone(),
+        qty: qty.clone(),
+        taken: BigInt::zero(),
+        fresh: Some(BigRational::zero()),
+        unknown: false,
+    });
+    plan.expenses.len() - 1
+}
+
+/// Every fee `fact` pays: its own (`own`) and every `Fee` joined to it (§9.4), summed per scope.
+fn fees_of(
+    state: &State,
+    ctx: &Ctx<'_>,
+    fact: &Fact,
+    own: Option<(Scope, BigInt)>,
+) -> BTreeMap<Scope, BigInt> {
+    let mut fees: BTreeMap<Scope, BigInt> = BTreeMap::new();
+    let joined = ctx.fees.by_event.get(&fact.id).into_iter().flatten();
+    let joined = joined.map(|(scope, qty)| (scope.clone(), units(state, &scope.asset, qty)));
+    for (scope, qty) in own.into_iter().chain(joined) {
+        *fees.entry(scope).or_default() += qty;
+    }
+    fees
+}
+
+/// Spends each fee in `fees` and routes it by `to`. Returns whether an unpaid fee left the
+/// transit's cost unknown.
+fn pay(
+    state: &State,
+    ctx: &Ctx<'_>,
+    fact: &Fact,
+    fees: BTreeMap<Scope, BigInt>,
+    to: &FeeTo,
+    plan: &mut Plan,
+) -> bool {
+    let mut transit_unknown = false;
+    for (scope, qty) in fees {
+        match pick(state, ctx, &scope, &qty, fact, plan) {
+            Some(parts) => {
+                let route = to.route(plan, &scope, &qty);
+                plan.spends
+                    .extend(route_parts(&scope, &parts, vec![(qty, route)]));
+            }
+            None => transit_unknown |= to.unpaid(plan, &scope, &qty),
+        }
+    }
+    transit_unknown
+}
+
+/// Routes every slice after the first `skip` units of `spends` (in order) to `to`.
+fn reroute_tail(spends: &mut [Spend], skip: &BigInt, to: &Route) {
+    let mut seen = BigInt::zero();
+    for slice in spends.iter_mut().flat_map(|s| &mut s.slices) {
+        if &seen >= skip {
+            slice.to = to.clone();
+        }
+        seen += &slice.qty;
+    }
+}
+
 fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut Plan) {
     let rc = &state.reporting_currency;
     let scope = |asset: &AssetId| Scope {
@@ -475,32 +629,18 @@ fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut 
     let get = scope(&x.get.asset);
     let give_qty = amount_units(state, &x.give);
     let get_qty = amount_units(state, &x.get);
-    let fee = x
+    let own = x
         .fee
         .as_ref()
         .map(|f| (scope(&f.asset), amount_units(state, f)));
-    let fee_in_give = fee.as_ref().is_some_and(|(s, _)| s == &give);
-    let fee_in_get = !fee_in_give && fee.as_ref().is_some_and(|(s, _)| s == &get);
-    let mut get_net = get_qty.clone();
-    if fee_in_get {
-        get_net -= &fee.as_ref().expect("fee_in_get").1;
+    let mut fees = fees_of(state, ctx, fact, own);
+    let give_fee = fees.remove(&give).unwrap_or_default();
+    // A fee in the get asset is taken from what arrives; beyond that, it's spent from the scope.
+    let get_fee = fees.remove(&get).unwrap_or_default();
+    let mut get_net = &get_qty - &get_fee;
+    if get_net.is_negative() {
+        fees.insert(get.clone(), -std::mem::take(&mut get_net));
     }
-    // A fee in the get asset larger than what arrives: the excess is spent from the scope.
-    let excess_fee = if get_net.is_negative() {
-        -std::mem::take(&mut get_net)
-    } else {
-        BigInt::zero()
-    };
-    let give_fee = match (&fee, fee_in_give) {
-        (Some((_, q)), true) => q.clone(),
-        _ => BigInt::zero(),
-    };
-    // Fees spent from a scope other than give: a third asset, or the excess in get.
-    let other_fee = match &fee {
-        Some((s, q)) if !fee_in_give && !fee_in_get => Some((s.clone(), q.clone())),
-        _ if excess_fee.is_positive() => Some((get.clone(), excess_fee)),
-        _ => None,
-    };
     let get_blocked = state.blocked.contains(&get);
 
     if x.kind == ExchangeKind::Trade || &x.get.asset == rc {
@@ -538,13 +678,22 @@ fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut 
             });
             plan.creates.len() - 1
         });
-        let mut realization = None;
-        let mut fee_unknown = false;
-        let fee_route = |r: Option<usize>| match (intake, r) {
-            (Some(n), _) if &x.get.asset != rc => Route::Into(vec![(n, BigInt::from(1))]),
-            (_, Some(r)) if &x.give.asset != rc => Route::Deduct(r),
-            _ => Route::External,
+        if get_fee.is_positive() && !get_net.is_positive() && &x.get.asset != rc && !get_blocked {
+            // The fee took all that arrived: what the fill acquired was spent on it at once.
+            let e = expense(plan, &get, &get_qty);
+            let entry = &mut plan.expenses[e];
+            entry.taken = get_qty.clone();
+            entry.fresh = value.clone();
+            entry.unknown = value.is_none();
+        }
+        // Capitalized into what the fill acquires, else off the proceeds, else an expense (§9).
+        let fee_to = |r: Option<usize>| match (intake, r) {
+            (Some(n), _) if &x.get.asset != rc => FeeTo::Into(vec![(n, BigInt::from(1))]),
+            (_, Some(r)) if &x.give.asset != rc => FeeTo::Deduct(r),
+            _ => FeeTo::Expense,
         };
+        let mut realization = None;
+        let mut give_unpaid = false;
         match pick(state, ctx, &give, &(&give_qty + &give_fee), fact, plan) {
             Some(parts) => {
                 let r = plan.realize.len();
@@ -559,30 +708,22 @@ fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut 
                     override_valued,
                 });
                 realization = Some(r);
-                let segments = vec![
-                    (give_qty.clone(), Route::Disposal(r)),
-                    (give_fee.clone(), fee_route(Some(r))),
-                ];
-                plan.spends.extend(route(&give, &parts, segments));
-            }
-            None => fee_unknown = give_fee.is_positive(),
-        }
-        if let Some((fee_scope, fee_qty)) = &other_fee {
-            match pick(state, ctx, fee_scope, fee_qty, fact, plan) {
-                Some(parts) => {
-                    let segments = vec![(fee_qty.clone(), fee_route(realization))];
-                    plan.spends.extend(route(fee_scope, &parts, segments));
+                let mut segments = vec![(give_qty.clone(), Route::Disposal(r))];
+                if give_fee.is_positive() {
+                    segments.push((
+                        give_fee.clone(),
+                        fee_to(Some(r)).route(plan, &give, &give_fee),
+                    ));
                 }
-                None => fee_unknown = true,
+                plan.spends.extend(route_parts(&give, &parts, segments));
             }
+            None => give_unpaid = give_fee.is_positive(),
         }
-        if fee_unknown {
-            match fee_route(realization) {
-                Route::Into(_) => plan.creates[intake.expect("routed into")].fresh = None,
-                Route::Deduct(r) => plan.realize[r].proceeds = None,
-                _ => {}
-            }
+        let to = fee_to(realization);
+        if give_unpaid {
+            to.unpaid(plan, &give, &give_fee);
         }
+        pay(state, ctx, fact, fees, &to, plan);
         return;
     }
 
@@ -597,10 +738,15 @@ fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut 
                 &get,
             ));
         }
+        // What the other fees would have carried into is blocked.
+        pay(state, ctx, fact, fees, &FeeTo::External, plan);
         return;
     };
-    let segments = vec![(give_qty, Route::Pending), (give_fee, Route::External)];
-    let mut spends = route(&give, &parts, segments);
+    let segments = vec![
+        (give_qty.clone(), Route::Pending),
+        (give_fee.clone(), Route::External),
+    ];
+    let mut spends = route_parts(&give, &parts, segments);
     let first = plan.creates.len();
     let groups = if get_blocked {
         for slice in spends.iter_mut().flat_map(|s| &mut s.slices) {
@@ -625,10 +771,12 @@ fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut 
         });
     }
     // Fees are capitalized across the carried nodes, in proportion to their quantity.
-    let fee_route = if groups.is_empty() {
-        Route::External
+    let to = if get_blocked {
+        FeeTo::External
+    } else if groups.is_empty() {
+        FeeTo::Expense
     } else {
-        Route::Into(
+        FeeTo::Into(
             groups
                 .iter()
                 .enumerate()
@@ -636,30 +784,12 @@ fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut 
                 .collect(),
         )
     };
-    let fee_slices = spends.iter_mut().flat_map(|s| &mut s.slices);
-    let mut seen = BigInt::zero();
-    let give_qty = amount_units(state, &x.give);
-    for slice in fee_slices {
-        // The segments were give, then fee: slices past the give quantity are the fee.
-        if seen >= give_qty {
-            slice.to = fee_route.clone();
-        }
-        seen += &slice.qty;
+    if give_fee.is_positive() {
+        let fee_route = to.route(plan, &give, &give_fee);
+        reroute_tail(&mut spends, &give_qty, &fee_route);
     }
     plan.spends.extend(spends);
-    if let Some((fee_scope, fee_qty)) = &other_fee {
-        match pick(state, ctx, fee_scope, fee_qty, fact, plan) {
-            Some(parts) => {
-                let segments = vec![(fee_qty.clone(), fee_route.clone())];
-                plan.spends.extend(route(fee_scope, &parts, segments));
-            }
-            None => {
-                for create in &mut plan.creates[first..] {
-                    create.fresh = None;
-                }
-            }
-        }
-    }
+    pay(state, ctx, fact, fees, &to, plan);
 }
 
 fn transfer_out(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &mut Plan) {
@@ -668,12 +798,27 @@ fn transfer_out(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &
         asset: t.asset.clone(),
     };
     let qty = units(state, &t.asset, &t.qty);
+    let mut fees = fees_of(state, ctx, fact, None);
+    let own_fee = fees.remove(&scope).unwrap_or_default();
     let Some(into) = ctx.links.out_to_in.get(&fact.id) else {
-        // Dangling: the nodes leave tracking (§9).
-        if let Some(parts) = pick(state, ctx, &scope, &qty, fact, plan) {
-            plan.spends
-                .extend(route(&scope, &parts, vec![(qty.clone(), Route::External)]));
+        // Dangling: the nodes leave tracking (§9), and what it paid is an expense.
+        match pick(state, ctx, &scope, &(&qty + &own_fee), fact, plan) {
+            Some(parts) => {
+                let mut segments = vec![(qty.clone(), Route::External)];
+                if own_fee.is_positive() {
+                    segments.push((
+                        own_fee.clone(),
+                        FeeTo::Expense.route(plan, &scope, &own_fee),
+                    ));
+                }
+                plan.spends.extend(route_parts(&scope, &parts, segments));
+            }
+            None if own_fee.is_positive() => {
+                FeeTo::Expense.unpaid(plan, &scope, &own_fee);
+            }
+            None => {}
         }
+        pay(state, ctx, fact, fees, &FeeTo::Expense, plan);
         let mut d = diagnostic(
             DiagnosticKind::LeftTracking,
             Severity::Warning,
@@ -688,28 +833,121 @@ fn transfer_out(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &
         unreachable!("links are validated");
     };
     let in_qty = units(state, &arriving.asset, &arriving.qty);
-    let Some(parts) = pick(state, ctx, &scope, &qty, fact, plan) else {
+    let Some(parts) = pick(state, ctx, &scope, &(&qty + &own_fee), fact, plan) else {
         plan.transit_out = Some(TransitOut::Blocked { into: into.clone() });
+        pay(state, ctx, fact, fees, &FeeTo::External, plan);
         return;
     };
-    let (segments, target) = if state.is_reporting(&scope) {
+    if state.is_reporting(&scope) {
+        // The reporting currency's basis is its quantity: nothing can carry a fee, or what
+        // didn't arrive, into it.
         let carried = (&in_qty).min(&qty).clone();
-        let rest = &qty - &carried;
-        (
-            vec![(carried, Route::Pending), (rest, Route::External)],
-            None,
-        )
-    } else if in_qty < qty {
-        (vec![(qty.clone(), Route::Pending)], Some(&in_qty))
-    } else {
-        (vec![(qty.clone(), Route::Pending)], None)
-    };
-    let mut spends = route(&scope, &parts, segments);
-    let groups = carry(&parts, &mut spends, target, Route::Transit);
+        let spent = &qty - &carried + &own_fee;
+        let mut segments = vec![(carried, Route::Pending)];
+        if spent.is_positive() {
+            segments.push((spent.clone(), FeeTo::Expense.route(plan, &scope, &spent)));
+        }
+        let mut spends = route_parts(&scope, &parts, segments);
+        let groups = carry(&parts, &mut spends, None, |i| {
+            Route::Transit(vec![(i, BigInt::from(1))])
+        });
+        plan.spends.extend(spends);
+        pay(state, ctx, fact, fees, &FeeTo::Expense, plan);
+        plan.transit_out = Some(TransitOut::Groups {
+            into: into.clone(),
+            groups,
+            unknown: false,
+        });
+        return;
+    }
+    // What arrives carries all the basis: less arriving than left was a network fee (§9), and
+    // the fees paid with it are capitalized across what arrives, by quantity.
+    let target = (in_qty < qty).then_some(&in_qty);
+    let segments = vec![
+        (qty.clone(), Route::Pending),
+        (own_fee.clone(), Route::External),
+    ];
+    let mut spends = route_parts(&scope, &parts, segments);
+    let groups = carry(&parts, &mut spends, target, |i| {
+        Route::Transit(vec![(i, BigInt::from(1))])
+    });
+    let to = FeeTo::Transit(
+        groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (i, g.2.clone()))
+            .collect(),
+    );
+    if own_fee.is_positive() {
+        let fee_route = to.route(plan, &scope, &own_fee);
+        reroute_tail(&mut spends, &qty, &fee_route);
+    }
     plan.spends.extend(spends);
+    let unknown = pay(state, ctx, fact, fees, &to, plan);
     plan.transit_out = Some(TransitOut::Groups {
         into: into.clone(),
         groups,
+        unknown,
+    });
+}
+
+/// Income (§9.3): an intake at fair value, recognized whatever the scope's state. In the
+/// reporting currency the value is the quantity; otherwise it's priced like an exchange, with one
+/// side, and is unknown without a price (`missing_price`).
+#[allow(clippy::too_many_arguments)]
+fn income(
+    state: &State,
+    ctx: &Ctx<'_>,
+    fact: &Fact,
+    (account, asset, qty): (&crate::fact::AccountId, &AssetId, &crate::fact::Decimal),
+    kind: crate::fact::IncomeKind,
+    accrued_at: &Option<Timestamp>,
+    valuation: &Option<Amount>,
+    plan: &mut Plan,
+) {
+    let scope = Scope {
+        account: account.clone(),
+        asset: asset.clone(),
+    };
+    let units = units(state, asset, qty);
+    let rc = &state.reporting_currency;
+    let (value, override_valued) = if asset == rc {
+        (Some(reporting_value(state, &units)), false)
+    } else {
+        let received = Amount {
+            asset: asset.clone(),
+            qty: qty.clone(),
+        };
+        match ctx
+            .prices
+            .income(&fact.id, &received, valuation.as_ref(), rc)
+        {
+            Priced::Known { value, by_user } => (Some(value), by_user),
+            unpriced => {
+                missing_price(unpriced, fact, &scope, Some(&units), plan);
+                (None, false)
+            }
+        }
+    };
+    if !state.blocked.contains(&scope) {
+        plan.creates.push(Create {
+            scope: scope.clone(),
+            id: NodeId {
+                origin: Origin::Fact(fact.id.clone()),
+                event: None,
+            },
+            qty: units.clone(),
+            acquired_at: fact.occurred_at.clone(),
+            fresh: value.clone(),
+        });
+    }
+    plan.income = Some(IncomeEntry {
+        scope,
+        qty: units,
+        kind,
+        accrued_at: accrued_at.clone(),
+        value,
+        override_valued,
     });
 }
 

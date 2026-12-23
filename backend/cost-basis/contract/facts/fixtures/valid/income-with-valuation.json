@@ -1,0 +1,15 @@
+{
+  "schema_version": "income/1",
+  "id": "binance:airdrop:9",
+  "occurred_at": "2026-03-01T00:00:00.000000Z",
+  "source": "kraken",
+  "account": "kraken-1",
+  "asset": "ETH",
+  "qty": "0.0123",
+  "kind": "airdrop",
+  "accrued_at": "2026-02-28T00:00:00.000000Z",
+  "valuation": {
+    "asset": "USD",
+    "qty": "41.20"
+  }
+}

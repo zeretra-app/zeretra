@@ -1,0 +1,12 @@
+{
+  "schema_version": "fee/1",
+  "id": "kraken:ledger:fee:77",
+  "occurred_at": "2026-03-01T10:00:00.000000Z",
+  "source": "kraken",
+  "qty": "0.26",
+  "for_event": "kraken:trade:77",
+  "scope": {
+    "account": "kraken-1",
+    "asset": "USD"
+  }
+}

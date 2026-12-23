@@ -17,7 +17,7 @@ One JSON file per case, grouped by topic (`fifo/`, `avg/`, `transfers/`, ...):
 | `book` | `method` (`fifo`, `lifo`, `hifo`, `avg`, `spec_id`), `reporting_currency`, `regime` (`neutral`) |
 | `assets` | each asset's `id` and `scale` |
 | `facts` | the input facts, valid against the fact schemas, in any order (the engine orders them) |
-| `expected` | `realizations`, `open` and `diagnostics`, as below |
+| `expected` | `realizations`, `income`, `expenses`, `open` and `diagnostics`, as below |
 
 `book.method` is the method before any `method_election` among the facts; `assets` stands in for
 `AssetInfo` facts until that kind exists.
@@ -34,6 +34,8 @@ is omitted.
 |---|---|---|
 | `realizations` | `event`, `scope`, `qty`, `proceeds`, `basis`, `gain` (rounded proceeds − rounded basis), `edges`, and `flags` when any apply: `incomplete` (proceeds or basis is unknown), `override_valued` (a user's price override valued the event), in that order | fold order |
 | `edges` | what was consumed: a `node` or a `pool`, its `qty` and `cost`. Rounded costs add up exactly to the rounded basis | the method's order |
+| `income` | `event`, `scope`, `qty`, `kind`, `accrued_at` when given, `value`, and `flags` when any apply: `incomplete` (no value), `override_valued` | fold order |
+| `expenses` | `event`, `scope`, `qty`, `cost`, and `flags: ["incomplete"]` when the cost is unknown | fold order |
 | `open` | a `node` or a `pool`, `scope`, `qty`, `cost`, and `acquired_at` for nodes | by scope (account, then asset), then oldest first |
 | `diagnostics` | `kind`, `severity`, `at` (a fact ID), and `scope` and `qty` when they apply | fold order |
 

@@ -2,7 +2,7 @@
 //! §7, §10, §11, §15, §16).
 
 use crate::checkpoint::Checkpoint;
-use crate::fact::{AccountId, AssetId, Fact, FactId, Timestamp};
+use crate::fact::{AccountId, AssetId, Fact, FactId, IncomeKind, Timestamp};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use std::collections::BTreeMap;
@@ -118,6 +118,30 @@ pub struct Realization {
     pub override_valued: bool,
 }
 
+/// Income recognized (§9.3): an intake at fair value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Income {
+    pub event: FactId,
+    pub scope: Scope,
+    pub qty: BigInt,
+    pub kind: IncomeKind,
+    pub accrued_at: Option<Timestamp>,
+    /// Fair value; `None` when no price gives it.
+    pub value: Option<Money>,
+    /// A user's price override valued it (§9.2).
+    pub override_valued: bool,
+}
+
+/// Cost that left tracking as an expense (§9.4): a fee nothing it paid for can carry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expense {
+    pub event: FactId,
+    pub scope: Scope,
+    pub qty: BigInt,
+    /// `None` when unknown.
+    pub cost: Option<Money>,
+}
+
 /// An open node or pool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Open {
@@ -177,6 +201,8 @@ pub enum DiagnosticKind {
     /// Observations of the deciding rank give different prices for one side of an event (§9.2).
     /// None is used, nor any lower rank: the value is unknown.
     ConflictingPrices,
+    /// A fee naming a fact that isn't there (§9.4). It's paid as an expense at its own time.
+    InvalidFee,
 }
 
 impl DiagnosticKind {
@@ -200,6 +226,7 @@ impl DiagnosticKind {
             Self::ConflictingDeclarations => "conflicting_declarations",
             Self::InvalidPrice => "invalid_price",
             Self::ConflictingPrices => "conflicting_prices",
+            Self::InvalidFee => "invalid_fee",
         }
     }
 
@@ -239,6 +266,9 @@ impl Diagnostic {
 pub struct ComputeResult {
     /// Only those of the facts folded in this computation (after the checkpoint's cut).
     pub realizations: Vec<Realization>,
+    /// Like realizations: only those of the facts folded in this computation.
+    pub income: Vec<Income>,
+    pub expenses: Vec<Expense>,
     pub open: Vec<Open>,
     /// Only those raised in this computation.
     pub diagnostics: Vec<Diagnostic>,

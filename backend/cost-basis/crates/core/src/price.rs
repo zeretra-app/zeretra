@@ -3,7 +3,7 @@
 //! written after the event still values it. The engine never picks a price by time: which candle
 //! applies to an event is the writer's choice, made by naming the event.
 
-use crate::fact::{AssetId, Body, Exchange, Fact, FactId, Observer};
+use crate::fact::{Amount, AssetId, Body, Exchange, Fact, FactId, Observer};
 use crate::model::{Diagnostic, DiagnosticKind, Severity};
 use crate::number::decimal_value;
 use num_rational::BigRational;
@@ -37,12 +37,13 @@ pub(crate) enum Priced {
     Conflicting(Vec<FactId>),
 }
 
-/// The kinds an observation may price: an exchange's value, or the basis of an intake given in
-/// another currency (an opening balance's, or a transfer in's declared cost).
+/// The kinds an observation may price: an exchange's value, an income's fair value, or the basis
+/// of an intake given in another currency (an opening balance's, or a transfer in's declared
+/// cost).
 fn priceable(fact: &Fact) -> bool {
     matches!(
         fact.body,
-        Body::Exchange(_) | Body::OpeningBalance { .. } | Body::TransferIn(_)
+        Body::Exchange(_) | Body::Income { .. } | Body::OpeningBalance { .. } | Body::TransferIn(_)
     )
 }
 
@@ -136,8 +137,31 @@ impl Prices {
     /// a venue's price, then an oracle's. Within a rank, the price of what's received is preferred
     /// to the price of what's given.
     pub fn exchange(&self, event: &FactId, x: &Exchange, rc: &AssetId) -> Priced {
+        self.value(event, &[&x.get, &x.give], x.valuation.as_ref(), rc)
+    }
+
+    /// The fair value in `rc` of an income (§9.3), by the same ranks as an exchange, with one side.
+    pub fn income(
+        &self,
+        event: &FactId,
+        received: &Amount,
+        valuation: Option<&Amount>,
+        rc: &AssetId,
+    ) -> Priced {
+        self.value(event, &[received], valuation, rc)
+    }
+
+    /// The value of an event whose `sides` (preferred first) can be priced, with its own
+    /// `valuation`.
+    fn value(
+        &self,
+        event: &FactId,
+        sides: &[&Amount],
+        valuation: Option<&Amount>,
+        rc: &AssetId,
+    ) -> Priced {
         let side = |observer| {
-            for amount in [&x.get, &x.give] {
+            for amount in sides {
                 match self.rank(event, observer, &amount.asset, rc) {
                     Priced::Unknown => {}
                     Priced::Known { value, by_user } => {
@@ -155,7 +179,7 @@ impl Prices {
             Priced::Unknown => {}
             decided => return decided,
         }
-        if let Some(v) = &x.valuation {
+        if let Some(v) = valuation {
             let own = if &v.asset == rc {
                 Priced::Known {
                     value: decimal_value(&v.qty),

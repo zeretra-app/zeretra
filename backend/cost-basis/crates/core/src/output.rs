@@ -1,15 +1,20 @@
 //! Turns the fold's exact results into the engine's output (spec §15, §16): every money value
 //! exact and rounded to the reporting currency's minor unit.
 
-use crate::model::{ComputeResult, Diagnostic, Edge, Holding, Money, Open, Realization};
+use crate::fact::FactId;
+use crate::model::{
+    ComputeResult, Diagnostic, Edge, Expense, Holding, Income, Money, Open, Realization,
+};
 use crate::number::{allocate, pow10, round_half_even};
-use crate::plan::{Holdings, RawRealization, State};
+use crate::plan::{Holdings, IncomeEntry, RawExpense, RawRealization, State};
 use num_rational::BigRational;
 use num_traits::Signed;
 
 pub(crate) fn result(
     state: &State,
     raws: Vec<RawRealization>,
+    income: Vec<(FactId, IncomeEntry)>,
+    expenses: Vec<RawExpense>,
     diagnostics: Vec<Diagnostic>,
     checkpoint: crate::checkpoint::Checkpoint,
 ) -> ComputeResult {
@@ -69,6 +74,28 @@ pub(crate) fn result(
         })
         .collect();
 
+    let income = income
+        .into_iter()
+        .map(|(event, i)| Income {
+            event,
+            scope: i.scope,
+            qty: i.qty,
+            kind: i.kind,
+            accrued_at: i.accrued_at,
+            value: i.value.as_ref().map(money),
+            override_valued: i.override_valued,
+        })
+        .collect();
+    let expenses = expenses
+        .into_iter()
+        .map(|e| Expense {
+            event: e.event,
+            scope: e.scope,
+            qty: e.qty,
+            cost: e.cost.as_ref().map(money),
+        })
+        .collect();
+
     let mut open = Vec::new();
     for (scope, holdings) in &state.holdings {
         if state.blocked.contains(scope) {
@@ -99,6 +126,8 @@ pub(crate) fn result(
 
     ComputeResult {
         realizations,
+        income,
+        expenses,
         open,
         diagnostics,
         checkpoint,

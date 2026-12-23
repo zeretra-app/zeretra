@@ -47,6 +47,8 @@ pub struct Asset {
 #[serde(deny_unknown_fields)]
 pub struct Expected {
     pub realizations: Vec<serde_json::Value>,
+    pub income: Vec<serde_json::Value>,
+    pub expenses: Vec<serde_json::Value>,
     pub open: Vec<serde_json::Value>,
     pub diagnostics: Vec<serde_json::Value>,
 }
