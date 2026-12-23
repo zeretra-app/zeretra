@@ -92,6 +92,7 @@ pub(crate) fn result(
             event: e.event,
             scope: e.scope,
             qty: e.qty,
+            kind: e.kind,
             cost: e.cost.as_ref().map(money),
         })
         .collect();

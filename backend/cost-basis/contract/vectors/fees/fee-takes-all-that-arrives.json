@@ -121,6 +121,7 @@
           "asset": "XYZ"
         },
         "qty": "3",
+        "kind": "fee",
         "cost": "25.00"
       }
     ],

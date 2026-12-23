@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:expense:1",
+  "title": "expense/1",
+  "description": "qty of asset paid from account for something that isn't a disposal: a funding payment, interest paid, a futures loss, or other (docs/cost-basis-model.md §9.5). Its lots are spent and their cost is an expense, in the reporting currency or not; regimes that treat paying in another asset as a disposal override it. A fee is a fee/1.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "expense/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When it was paid.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "account": {
+      "$ref": "urn:zeretra:facts:common#/$defs/account"
+    },
+    "asset": {
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "qty": {
+      "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+    },
+    "kind": {
+      "description": "What it paid for, for regimes and reporters.",
+      "enum": [
+        "funding",
+        "interest",
+        "futures_pnl",
+        "other"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "account",
+    "asset",
+    "qty",
+    "kind"
+  ],
+  "additionalProperties": false
+}

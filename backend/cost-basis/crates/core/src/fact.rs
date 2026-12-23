@@ -256,6 +256,42 @@ impl IncomeKind {
     }
 }
 
+/// What an expense is (§9.4). An `Expense` fact is funding, interest, futures_pnl or other; the
+/// engine also expenses fees, and a slash of the reporting currency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpenseKind {
+    Fee,
+    Funding,
+    Interest,
+    FuturesPnl,
+    Other,
+    Slash,
+}
+
+impl ExpenseKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fee => "fee",
+            Self::Funding => "funding",
+            Self::Interest => "interest",
+            Self::FuturesPnl => "futures_pnl",
+            Self::Other => "other",
+            Self::Slash => "slash",
+        }
+    }
+
+    /// The kinds an `expense/1` fact may have.
+    pub fn parse_fact_kind(text: &str) -> Option<Self> {
+        Some(match text {
+            "funding" => Self::Funding,
+            "interest" => Self::Interest,
+            "futures_pnl" => Self::FuturesPnl,
+            "other" => Self::Other,
+            _ => return None,
+        })
+    }
+}
+
 /// What a fact says happened. One variant per fact kind the engine reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
@@ -342,6 +378,20 @@ pub enum Body {
         qty: Decimal,
         for_event: Option<FactId>,
     },
+    /// `qty` of `asset` paid from `account` for something that isn't a disposal: funding,
+    /// interest, a futures loss, other (`expense/1`, §9.5). Its cost is an expense.
+    Expense {
+        account: AccountId,
+        asset: AssetId,
+        qty: Decimal,
+        kind: ExpenseKind,
+    },
+    /// `qty` of staked `asset` lost from `account` (`slash/1`, §9.5): a disposal for nothing.
+    Slash {
+        account: AccountId,
+        asset: AssetId,
+        qty: Decimal,
+    },
 }
 
 /// One entry of a Spec ID choice: take `qty` of `asset` from the nodes of `origin`.
@@ -379,6 +429,8 @@ impl Fact {
             Body::PriceObservation { .. } => "price_observation/1",
             Body::Income { .. } => "income/1",
             Body::Fee { .. } => "fee/1",
+            Body::Expense { .. } => "expense/1",
+            Body::Slash { .. } => "slash/1",
         }
     }
 }

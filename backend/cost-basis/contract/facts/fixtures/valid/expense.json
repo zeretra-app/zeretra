@@ -1,0 +1,10 @@
+{
+  "schema_version": "expense/1",
+  "id": "bybit:funding:BTCUSDT:2026-03-01T08",
+  "occurred_at": "2026-03-01T08:00:00.000000Z",
+  "source": "bybit",
+  "account": "bybit-1",
+  "asset": "USDT",
+  "qty": "1.2345",
+  "kind": "funding"
+}

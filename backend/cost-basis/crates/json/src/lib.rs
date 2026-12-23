@@ -47,6 +47,8 @@ pub const KINDS: &[&str] = &[
     "price_observation/1",
     "income/1",
     "fee/1",
+    "expense/1",
+    "slash/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -99,6 +101,12 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "fee/1" => serde_json::from_value::<FeeV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "expense/1" => serde_json::from_value::<ExpenseV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "slash/1" => serde_json::from_value::<SlashV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -676,6 +684,72 @@ impl FeeV1 {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpenseV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: String,
+    asset: String,
+    qty: String,
+    kind: String,
+}
+
+impl ExpenseV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::Expense {
+            account: account(self.account)?,
+            asset: asset(self.asset)?,
+            qty: decimal(&self.qty)?,
+            kind: core::ExpenseKind::parse_fact_kind(&self.kind).ok_or_else(|| {
+                FactError::Invalid(format!("unknown expense kind {:?}", self.kind))
+            })?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlashV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: String,
+    asset: String,
+    qty: String,
+}
+
+impl SlashV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::Slash {
+            account: account(self.account)?,
+            asset: asset(self.asset)?,
+            qty: decimal(&self.qty)?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
 /// Parses a method's name: `fifo`, `lifo`, `hifo`, `avg` or `spec_id`.
 pub fn method(name: &str) -> Option<core::Method> {
     Some(match name {
@@ -752,6 +826,7 @@ pub fn render(
             out.insert("event".into(), e.event.as_str().into());
             out.insert("scope".into(), scope(&e.scope));
             out.insert("qty".into(), r.qty(&e.scope.asset, &e.qty).into());
+            out.insert("kind".into(), e.kind.as_str().into());
             r.money(&mut out, "cost", e.cost.as_ref());
             if e.cost.is_none() {
                 out.insert("flags".into(), json!(["incomplete"]));

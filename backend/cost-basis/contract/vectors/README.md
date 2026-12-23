@@ -35,7 +35,7 @@ is omitted.
 | `realizations` | `event`, `scope`, `qty`, `proceeds`, `basis`, `gain` (rounded proceeds − rounded basis), `edges`, and `flags` when any apply: `incomplete` (proceeds or basis is unknown), `override_valued` (a user's price override valued the event), in that order | fold order |
 | `edges` | what was consumed: a `node` or a `pool`, its `qty` and `cost`. Rounded costs add up exactly to the rounded basis | the method's order |
 | `income` | `event`, `scope`, `qty`, `kind`, `accrued_at` when given, `value`, and `flags` when any apply: `incomplete` (no value), `override_valued` | fold order |
-| `expenses` | `event`, `scope`, `qty`, `cost`, and `flags: ["incomplete"]` when the cost is unknown | fold order |
+| `expenses` | `event`, `scope`, `qty`, `kind` (`fee`, `funding`, `interest`, `futures_pnl`, `other` or `slash`), `cost`, and `flags: ["incomplete"]` when the cost is unknown | fold order |
 | `open` | a `node` or a `pool`, `scope`, `qty`, `cost`, and `acquired_at` for nodes | by scope (account, then asset), then oldest first |
 | `diagnostics` | `kind`, `severity`, `at` (a fact ID), and `scope` and `qty` when they apply | fold order |
 

@@ -11,10 +11,12 @@
 //! - A linked transfer that arrives with less than left carries all the basis (the difference was
 //!   a fee), split across the arriving quantity; in the reporting currency the difference is an
 //!   expense. One that arrives with more brings the excess as an intake of unknown basis.
+//! - An `Expense` is a fee on its own, of its kind. A `Slash` is a disposal at proceeds 0, except
+//!   in the reporting currency, where it's an expense (§9.5).
 
 use crate::declaration::Declarations;
 use crate::fact::{
-    Amount, AssetId, Body, Exchange, ExchangeKind, Fact, FactId, Timestamp, Transfer,
+    Amount, AssetId, Body, Exchange, ExchangeKind, ExpenseKind, Fact, FactId, Timestamp, Transfer,
 };
 use crate::fee::Fees;
 use crate::model::{Diagnostic, DiagnosticKind, Method, NodeId, Origin, Scope, Severity};
@@ -129,6 +131,57 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
                 };
                 let fees = BTreeMap::from([(scope, units(state, asset, qty))]);
                 pay(state, ctx, fact, fees, &FeeTo::Expense, &mut plan);
+            }
+        }
+        Body::Expense {
+            account,
+            asset,
+            qty,
+            kind,
+        } => {
+            let scope = Scope {
+                account: account.clone(),
+                asset: asset.clone(),
+            };
+            let paid = BTreeMap::from([(scope, units(state, asset, qty))]);
+            pay(state, ctx, fact, paid, &FeeTo::Expense, &mut plan);
+            for e in &mut plan.expenses {
+                e.kind = *kind;
+            }
+        }
+        Body::Slash {
+            account,
+            asset,
+            qty,
+        } => {
+            let scope = Scope {
+                account: account.clone(),
+                asset: asset.clone(),
+            };
+            let lost = units(state, asset, qty);
+            if state.is_reporting(&scope) {
+                // The reporting currency's gain is always 0 (§6): its loss is an expense.
+                pay(
+                    state,
+                    ctx,
+                    fact,
+                    BTreeMap::from([(scope, lost)]),
+                    &FeeTo::Expense,
+                    &mut plan,
+                );
+                for e in &mut plan.expenses {
+                    e.kind = ExpenseKind::Slash;
+                }
+            } else if let Some(parts) = pick(state, ctx, &scope, &lost, fact, &mut plan) {
+                // A disposal for nothing: the lost lots' basis is a realized loss.
+                plan.realize.push(Realize {
+                    scope: scope.clone(),
+                    qty: lost.clone(),
+                    proceeds: Some(BigRational::zero()),
+                    override_valued: false,
+                });
+                let segments = vec![(lost, Route::Disposal(0))];
+                plan.spends.extend(route_parts(&scope, &parts, segments));
             }
         }
         Body::Income {
@@ -561,6 +614,7 @@ fn expense(plan: &mut Plan, scope: &Scope, qty: &BigInt) -> usize {
     plan.expenses.push(ExpenseEntry {
         scope: scope.clone(),
         qty: qty.clone(),
+        kind: ExpenseKind::Fee,
         taken: BigInt::zero(),
         fresh: Some(BigRational::zero()),
         unknown: false,

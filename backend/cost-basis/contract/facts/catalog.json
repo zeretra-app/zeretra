@@ -13,6 +13,8 @@
     "basis_declaration/1": { "schema": "basis_declaration/1.schema.json", "arrives": "0.1.0" },
     "price_observation/1": { "schema": "price_observation/1.schema.json", "arrives": "0.1.0" },
     "income/1": { "schema": "income/1.schema.json", "arrives": "0.1.0" },
-    "fee/1": { "schema": "fee/1.schema.json", "arrives": "0.1.0" }
+    "fee/1": { "schema": "fee/1.schema.json", "arrives": "0.1.0" },
+    "expense/1": { "schema": "expense/1.schema.json", "arrives": "0.1.0" },
+    "slash/1": { "schema": "slash/1.schema.json", "arrives": "0.1.0" }
   }
 }

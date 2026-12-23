@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:slash:1",
+  "title": "slash/1",
+  "description": "qty of staked asset lost from account (docs/cost-basis-model.md §9.5): a disposal for nothing. The lost lots' basis is a realized loss, with proceeds 0. In the reporting currency, whose gain is always 0, it's an expense instead.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "slash/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When the tokens were lost.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "account": {
+      "$ref": "urn:zeretra:facts:common#/$defs/account"
+    },
+    "asset": {
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "qty": {
+      "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "account",
+    "asset",
+    "qty"
+  ],
+  "additionalProperties": false
+}

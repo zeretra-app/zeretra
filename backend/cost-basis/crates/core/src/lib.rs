@@ -28,8 +28,8 @@ pub use checkpoint::{
     CheckpointTransit, TransitPart, facts_to_resume,
 };
 pub use fact::{
-    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, IncomeKind,
-    Observer, PeriodKind, Selected, Sequence, Timestamp, Transfer,
+    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, ExpenseKind, Fact, FactId,
+    IncomeKind, Observer, PeriodKind, Selected, Sequence, Timestamp, Transfer,
 };
 pub use model::{
     Book, ComputeRequest, ComputeResult, Diagnostic, DiagnosticKind, Edge, Expense, Holding,
@@ -317,7 +317,9 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
                     check(&v.asset, Some(&v.qty));
                 }
             }
-            Body::Fee { asset, qty, .. } => check(asset, Some(qty)),
+            Body::Fee { asset, qty, .. }
+            | Body::Expense { asset, qty, .. }
+            | Body::Slash { asset, qty, .. } => check(asset, Some(qty)),
             Body::PriceObservation { asset, quote, .. } => {
                 check(asset, None);
                 check(quote, None);

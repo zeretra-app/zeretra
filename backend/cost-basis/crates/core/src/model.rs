@@ -2,7 +2,7 @@
 //! §7, §10, §11, §15, §16).
 
 use crate::checkpoint::Checkpoint;
-use crate::fact::{AccountId, AssetId, Fact, FactId, IncomeKind, Timestamp};
+use crate::fact::{AccountId, AssetId, ExpenseKind, Fact, FactId, IncomeKind, Timestamp};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use std::collections::BTreeMap;
@@ -138,6 +138,7 @@ pub struct Expense {
     pub event: FactId,
     pub scope: Scope,
     pub qty: BigInt,
+    pub kind: ExpenseKind,
     /// `None` when unknown.
     pub cost: Option<Money>,
 }

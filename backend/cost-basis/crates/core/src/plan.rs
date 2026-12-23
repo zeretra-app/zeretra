@@ -6,7 +6,7 @@
 //! construction: each node is spent whole, exactly once, its remainder's cost is the node's cost
 //! minus what was consumed, and every consumed cost is routed to exactly one destination.
 
-use crate::fact::{AccountId, AssetId, FactId, IncomeKind, Timestamp};
+use crate::fact::{AccountId, AssetId, ExpenseKind, FactId, IncomeKind, Timestamp};
 use crate::model::{Diagnostic, Holding, Method, NodeId, Origin, Scope};
 use crate::number::{Cost, add, share, units_value};
 use num_bigint::BigInt;
@@ -214,6 +214,7 @@ pub(crate) struct Realize {
 pub(crate) struct ExpenseEntry {
     pub scope: Scope,
     pub qty: BigInt,
+    pub kind: ExpenseKind,
     pub taken: BigInt,
     pub fresh: Cost,
     /// What was paid couldn't be spent (its scope is blocked): the cost is unknown.
@@ -277,6 +278,7 @@ pub(crate) struct RawExpense {
     pub event: FactId,
     pub scope: Scope,
     pub qty: BigInt,
+    pub kind: ExpenseKind,
     pub cost: Cost,
 }
 
@@ -626,6 +628,7 @@ pub(crate) fn apply(
             event: event.clone(),
             scope: e.scope,
             qty: e.qty,
+            kind: e.kind,
             cost,
         })
         .collect();

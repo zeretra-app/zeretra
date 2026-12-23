@@ -6,8 +6,9 @@ use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use zeretra_cost_basis_core::{
     AccountId, Amount, AssetId, BigInt, BigRational, Body, Book, Checkpoint, ComputeRequest,
-    ComputeResult, Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, IncomeKind,
-    Method, Observer, PeriodKind, Scope, Selected, Timestamp, Transfer, compute, facts_to_resume,
+    ComputeResult, Decimal, DiagnosticKind, Exchange, ExchangeKind, ExpenseKind, Fact, FactId,
+    IncomeKind, Method, Observer, PeriodKind, Scope, Selected, Timestamp, Transfer, compute,
+    facts_to_resume,
 };
 
 const METHODS: [Method; 5] = [
@@ -73,6 +74,15 @@ enum Op {
         usd: bool,
         joins: bool,
     },
+    /// An expense of `qty` USD cents (`usd`) or XYZ units, of kind `EXPENSE_KINDS[kind]`.
+    Spend {
+        acct: usize,
+        qty: u64,
+        usd: bool,
+        kind: usize,
+    },
+    /// A slash of `qty` USD cents (`usd`) or XYZ units.
+    Lose { acct: usize, qty: u64, usd: bool },
     /// XYZ received as income: valued by its source at `cents_each` per unit, or not valued.
     Earn {
         acct: usize,
@@ -119,6 +129,25 @@ fn op(price: Option<u64>, gifts: bool, lossy: bool) -> impl Strategy<Value = Op>
             .boxed(),
     ];
     if lossy {
+        ops.push(
+            (0usize..2, 1u64..5_000, any::<bool>(), 0usize..4)
+                .prop_map(|(acct, qty, usd, kind)| Op::Spend {
+                    acct,
+                    qty: if usd { qty } else { qty % 5 + 1 },
+                    usd,
+                    kind,
+                })
+                .boxed(),
+        );
+        ops.push(
+            (0usize..2, 1u64..5_000, any::<bool>())
+                .prop_map(|(acct, qty, usd)| Op::Lose {
+                    acct,
+                    qty: if usd { qty } else { qty % 5 + 1 },
+                    usd,
+                })
+                .boxed(),
+        );
         ops.push(
             (
                 0usize..2,
@@ -207,6 +236,22 @@ fn account(i: usize) -> AccountId {
 
 fn usd() -> AssetId {
     AssetId::new("USD").unwrap()
+}
+
+const EXPENSE_KINDS: [ExpenseKind; 4] = [
+    ExpenseKind::Funding,
+    ExpenseKind::Interest,
+    ExpenseKind::FuturesPnl,
+    ExpenseKind::Other,
+];
+
+/// USD cents or XYZ units paid.
+fn paid(usd: bool, qty: u64) -> (AssetId, Decimal) {
+    if usd {
+        (usd_asset(), cents(qty))
+    } else {
+        (xyz(), whole(qty))
+    }
 }
 
 /// `usd()`, where a binding named `usd` shadows it.
@@ -401,6 +446,36 @@ fn facts(ops: &[Op]) -> Vec<Fact> {
                         asset,
                         qty,
                         for_event,
+                    },
+                ));
+            }
+            Op::Spend {
+                acct,
+                qty,
+                usd,
+                kind,
+            } => {
+                let (asset, qty) = paid(usd, qty);
+                out.push(fact(
+                    i,
+                    "",
+                    Body::Expense {
+                        account: account(acct),
+                        asset,
+                        qty,
+                        kind: EXPENSE_KINDS[kind],
+                    },
+                ));
+            }
+            Op::Lose { acct, qty, usd } => {
+                let (asset, qty) = paid(usd, qty);
+                out.push(fact(
+                    i,
+                    "",
+                    Body::Slash {
+                        account: account(acct),
+                        asset,
+                        qty,
                     },
                 ));
             }
@@ -954,7 +1029,9 @@ fn balances(ops: &[Op]) -> BTreeMap<Scope, i128> {
                 add(scope(acct, xyz()), -(units as i128));
                 add(scope(acct, abc()), got as i128);
             }
-            Op::Pay { acct, qty, usd, .. } => {
+            Op::Pay { acct, qty, usd, .. }
+            | Op::Spend { acct, qty, usd, .. }
+            | Op::Lose { acct, qty, usd } => {
                 let asset = if usd { usd_asset() } else { xyz() };
                 add(scope(acct, asset), -(qty as i128));
             }
@@ -1053,6 +1130,32 @@ fn feasible(ops: Vec<Op>) -> Vec<Op> {
                         usd,
                         joins,
                     }
+                })
+            }
+            Op::Spend {
+                acct,
+                qty,
+                usd,
+                kind,
+            } => {
+                let have = b.entry((acct, usd)).or_default();
+                let qty = qty.min(*have);
+                (qty > 0).then(|| {
+                    *have -= qty;
+                    Op::Spend {
+                        acct,
+                        qty,
+                        usd,
+                        kind,
+                    }
+                })
+            }
+            Op::Lose { acct, qty, usd } => {
+                let have = b.entry((acct, usd)).or_default();
+                let qty = qty.min(*have);
+                (qty > 0).then(|| {
+                    *have -= qty;
+                    Op::Lose { acct, qty, usd }
                 })
             }
             Op::Gift { .. }
@@ -1170,7 +1273,8 @@ proptest! {
 
     /// With every cost known and nothing leaving tracking, cost is neither created nor lost:
     /// what's open, plus what was realized, plus what was paid as expenses, equals what came in.
-    /// Fees are paid with buys and transfers (capitalized) or on their own (expenses).
+    /// Fees are paid with buys and transfers (capitalized) or on their own (expenses); expenses
+    /// and slashes spend too (a slash realizes at 0, or is an expense in the reporting currency).
     #[test]
     fn cost_is_conserved(ops in history(None, false, true), method in automatic()) {
         let ops = feasible(ops);
@@ -1589,6 +1693,89 @@ proptest! {
         }
         prop_assert!(valued.is_empty(), "not recognized: {:?}", valued);
         prop_assert_eq!(rest, want.income);
+    }
+
+    /// An expense is a fee on its own, of its kind (§9.5): every `Expense` written as a `Fee`
+    /// naming no event gives the same books, the expenses differing only in kind.
+    #[test]
+    fn an_expense_is_a_fee_of_its_kind(ops in history(None, true, true), method in method()) {
+        let spent = facts(&ops);
+        let mut feed = spent.clone();
+        let mut kinds = BTreeMap::new();
+        for f in &mut feed {
+            if let Body::Expense { account, asset, qty, kind } = &f.body {
+                kinds.insert(f.id.clone(), *kind);
+                f.body = Body::Fee {
+                    account: account.clone(),
+                    asset: asset.clone(),
+                    qty: qty.clone(),
+                    for_event: None,
+                };
+            }
+        }
+        let (got, mut want) = (run(method, spent), run(method, feed));
+        for e in &mut want.expenses {
+            if let Some(kind) = kinds.get(&e.event) {
+                prop_assert_eq!(e.kind, ExpenseKind::Fee);
+                e.kind = *kind;
+            }
+        }
+        prop_assert_eq!(got.realizations, want.realizations);
+        prop_assert_eq!(got.income, want.income);
+        prop_assert_eq!(got.expenses, want.expenses);
+        prop_assert_eq!(got.open, want.open);
+        prop_assert_eq!(got.diagnostics, want.diagnostics);
+    }
+
+    /// A slash is a disposal for nothing (§9.5): it spends exactly what a dangling transfer out
+    /// of the same quantity would (the same open nodes and other diagnostics), and realizes what
+    /// left at proceeds 0, a loss of its basis. In the reporting currency it's a fee on its own,
+    /// an expense of kind slash.
+    #[test]
+    fn a_slash_is_a_withdrawal_realized_at_zero(ops in history(None, true, true), method in method()) {
+        let slashed = facts(&ops);
+        let mut withdrawn = slashed.clone();
+        let mut lost = BTreeSet::new();
+        let mut reporting = BTreeSet::new();
+        for f in &mut withdrawn {
+            if let Body::Slash { account, asset, qty } = &f.body {
+                let (account, asset, qty) = (account.clone(), asset.clone(), qty.clone());
+                if asset == usd() {
+                    reporting.insert(f.id.clone());
+                    f.body = Body::Fee { account, asset, qty, for_event: None };
+                } else {
+                    lost.insert(f.id.clone());
+                    f.body = Body::TransferOut(Transfer { account, asset, qty });
+                }
+            }
+        }
+        // A fee naming a slash is an expense on its own; naming the transfer out, it would join it.
+        for f in &mut withdrawn {
+            if let Body::Fee { for_event, .. } = &mut f.body
+                && for_event.as_ref().is_some_and(|e| lost.contains(e))
+            {
+                *for_event = None;
+            }
+        }
+        let (got, mut want) = (run(method, slashed), run(method, withdrawn));
+        for e in &mut want.expenses {
+            if reporting.contains(&e.event) {
+                e.kind = ExpenseKind::Slash;
+            }
+        }
+        want.diagnostics.retain(|d| !(d.kind == DiagnosticKind::LeftTracking && lost.contains(&d.at)));
+        let (slashes, rest): (Vec<_>, Vec<_>) =
+            got.realizations.into_iter().partition(|r| lost.contains(&r.event));
+        for r in &slashes {
+            prop_assert_eq!(r.proceeds.as_ref().map(|p| p.rounded.clone()), Some(BigInt::from(0)));
+            if let (Some(b), Some(g)) = (&r.basis, &r.gain) {
+                prop_assert_eq!(g, &-b.rounded.clone());
+            }
+        }
+        prop_assert_eq!(rest, want.realizations);
+        prop_assert_eq!(got.expenses, want.expenses);
+        prop_assert_eq!(got.open, want.open);
+        prop_assert_eq!(got.diagnostics, want.diagnostics);
     }
 
     /// Withdrawing a fact is leaving it out (§3.4): a history with retraction chains, elections
