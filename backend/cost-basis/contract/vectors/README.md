@@ -17,6 +17,7 @@ One JSON file per case, grouped by topic (`fifo/`, `avg/`, `transfers/`, ...):
 | `book` | `method` (`fifo`, `lifo`, `hifo`, `avg`, `spec_id`), `reporting_currency`, `regime` (`neutral`) |
 | `assets` | each asset's `id` and `scale` |
 | `facts` | the input facts, valid against the fact schemas, in any order (the engine orders them) |
+| `recorded_at` | when present, each fact's `recorded_at` by fact ID: record metadata, beside the facts, never in them. Needed for every fact when a period is closed (spec §13) |
 | `expected` | `realizations`, `income`, `expenses`, `open` and `diagnostics`, as below |
 
 `book.method` is the method before any `method_election` among the facts; `assets` stands in for

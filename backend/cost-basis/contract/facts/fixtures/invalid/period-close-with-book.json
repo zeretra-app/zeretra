@@ -1,0 +1,8 @@
+{
+  "schema_version": "period_close/1",
+  "id": "user:close:fy2025",
+  "occurred_at": "2026-02-10T09:30:00.000000Z",
+  "source": "user",
+  "period": "user:period:fy2025",
+  "book": "main"
+}

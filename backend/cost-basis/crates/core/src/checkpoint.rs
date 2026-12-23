@@ -263,7 +263,7 @@ pub fn facts_to_resume<'a>(
         match &f.body {
             Body::TransferLink { out, into } => vec![out.clone(), into.clone()],
             Body::LotSelect { spend, .. } => vec![spend.clone()],
-            Body::Retract { fact, .. } => vec![fact.clone()],
+            Body::Retract { fact, .. } | Body::Dismiss { fact, .. } => vec![fact.clone()],
             Body::BasisDeclaration { intake, .. } => vec![intake.clone()],
             Body::PriceObservation {
                 for_event: Some(event),
@@ -282,7 +282,10 @@ pub fn facts_to_resume<'a>(
             &f.occurred_at > cut
                 || matches!(
                     f.body,
-                    Body::PeriodDefinition { .. } | Body::MethodElection { .. }
+                    Body::PeriodDefinition { .. }
+                        | Body::MethodElection { .. }
+                        | Body::PeriodClose { .. }
+                        | Body::Dismiss { .. }
                 )
         })
         .map(|f| &f.id)

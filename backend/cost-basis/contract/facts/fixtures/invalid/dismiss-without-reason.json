@@ -1,0 +1,7 @@
+{
+  "schema_version": "dismiss/1",
+  "id": "user:dismiss:1",
+  "occurred_at": "2026-03-01T10:00:00.000000Z",
+  "source": "user",
+  "fact": "kraken:trade:TX-123"
+}

@@ -25,6 +25,10 @@ pub struct Case {
     pub book: Book,
     pub assets: Vec<Asset>,
     pub facts: Vec<serde_json::Value>,
+    /// Each fact's `recorded_at` (record metadata, beside the fact), by fact ID. Needed only
+    /// when a period is closed.
+    #[serde(default)]
+    pub recorded_at: std::collections::BTreeMap<String, String>,
     pub expected: Expected,
 }
 

@@ -18,7 +18,10 @@ pub(crate) struct Links {
 /// Validates every `TransferLink`. A link must connect an existing `TransferOut` to an existing
 /// `TransferIn` of the same asset; a side named by more than one such link makes all of them
 /// conflicting, and both sides stay dangling.
-pub(crate) fn links(facts: &BTreeMap<&FactId, &Fact>) -> Links {
+pub(crate) fn links(
+    facts: &BTreeMap<&FactId, &Fact>,
+    carried: &BTreeMap<&FactId, &Timestamp>,
+) -> Links {
     let problem = |kind, at: &FactId| Diagnostic {
         kind,
         severity: Severity::Error,
@@ -35,7 +38,10 @@ pub(crate) fn links(facts: &BTreeMap<&FactId, &Fact>) -> Links {
         let out_fact = facts.get(out).map(|f| &f.body);
         let in_fact = facts.get(into).map(|f| &f.body);
         match (out_fact, in_fact) {
-            (Some(Body::TransferOut(o)), Some(Body::TransferIn(i))) if o.asset == i.asset => {
+            (Some(Body::TransferOut(o)), Some(Body::TransferIn(i)))
+                if o.asset == i.asset
+                    && crate::close::joins(facts, carried, &[&fact.id, out, into]) =>
+            {
                 candidates.push((&fact.id, out, into));
             }
             _ => {
@@ -66,10 +72,18 @@ pub(crate) fn links(facts: &BTreeMap<&FactId, &Fact>) -> Links {
 
 type Key<'a> = (&'a Timestamp, u8, Option<&'a Sequence>, &'a FactId);
 
-/// A fact's place: its time, then elections before everything else at that time, then
-/// `source_sequence`, then ID. An election's time is its period's start, so every fact at or after
-/// the start uses the new method.
-fn key<'a>(fact: &'a Fact, facts: &BTreeMap<&FactId, &'a Fact>) -> Key<'a> {
+/// A fact's place: its time, then elections before everything else at that time and carried facts
+/// next, then `source_sequence`, then ID. An election's time is its period's start, so every fact
+/// at or after the start uses the new method. A carried fact's time is where it's carried to
+/// (§13).
+fn key<'a>(
+    fact: &'a Fact,
+    facts: &BTreeMap<&FactId, &'a Fact>,
+    carried: &BTreeMap<&FactId, &'a Timestamp>,
+) -> Key<'a> {
+    if let Some(at) = carried.get(&fact.id) {
+        return (at, 1, fact.source_sequence.as_ref(), &fact.id);
+    }
     match &fact.body {
         // An election naming a withdrawn period has no effect: it sits at its own time.
         Body::MethodElection { from_period, .. } if facts.contains_key(from_period) => {
@@ -80,7 +94,7 @@ fn key<'a>(fact: &'a Fact, facts: &BTreeMap<&FactId, &'a Fact>) -> Key<'a> {
         }
         _ => (
             &fact.occurred_at,
-            1,
+            2,
             fact.source_sequence.as_ref(),
             &fact.id,
         ),
@@ -97,15 +111,16 @@ fn key<'a>(fact: &'a Fact, facts: &BTreeMap<&FactId, &'a Fact>) -> Key<'a> {
 pub(crate) fn order<'a>(
     facts: &BTreeMap<&FactId, &'a Fact>,
     links: &Links,
+    carried: &BTreeMap<&FactId, &'a Timestamp>,
 ) -> Vec<(&'a Fact, &'a Timestamp)> {
     let mut keyed: Vec<((Key<'a>, bool, &'a FactId), &'a Fact)> = facts
         .values()
         .map(|&fact| {
-            let own = key(fact, facts);
+            let own = key(fact, facts, carried);
             let anchored = links
                 .in_to_out
                 .get(&fact.id)
-                .map(|out| key(facts[out], facts))
+                .map(|out| key(facts[out], facts, carried))
                 .filter(|out| *out > own);
             let sort = match anchored {
                 Some(out) => (out, true, &fact.id),

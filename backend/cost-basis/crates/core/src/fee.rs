@@ -3,7 +3,7 @@
 //! position, exactly like the event's own fee: the same fee recorded inline or on its own gives
 //! the same books. Any other fee is an expense at its own time.
 
-use crate::fact::{Body, Decimal, Fact, FactId};
+use crate::fact::{Body, Decimal, Fact, FactId, Timestamp};
 use crate::model::{Diagnostic, DiagnosticKind, Scope, Severity};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,7 +22,13 @@ fn joinable(fact: &Fact) -> bool {
     matches!(fact.body, Body::Exchange(_) | Body::TransferOut(_))
 }
 
-pub(crate) fn fees(facts: &BTreeMap<&FactId, &Fact>) -> Fees {
+/// A fee and a carried event (or a carried fee and an event) join only if the one not carried is
+/// folded at or after the carry time (§13). A fee the closed books paid at its own time saw its
+/// event as absent, and still does.
+pub(crate) fn fees(
+    facts: &BTreeMap<&FactId, &Fact>,
+    carried: &BTreeMap<&FactId, &Timestamp>,
+) -> Fees {
     let mut result = Fees::default();
     for fact in facts.values() {
         let Body::Fee {
@@ -34,8 +40,11 @@ pub(crate) fn fees(facts: &BTreeMap<&FactId, &Fact>) -> Fees {
         else {
             continue;
         };
+        let joins = |t: &Fact| crate::close::joins(facts, carried, &[&fact.id, &t.id]);
+        // An event carried past this fee: the closed books saw it absent.
+        let hidden = |t: &Fact| !joins(t) && carried.contains_key(&t.id);
         match facts.get(event) {
-            Some(target) if joinable(target) => {
+            Some(target) if joinable(target) && joins(target) => {
                 let scope = Scope {
                     account: account.clone(),
                     asset: asset.clone(),
@@ -48,8 +57,8 @@ pub(crate) fn fees(facts: &BTreeMap<&FactId, &Fact>) -> Fees {
                 result.joined.insert(fact.id.clone());
             }
             // A fee for a deposit, an income or another kind: nothing carries it.
-            Some(_) => {}
-            None => {
+            Some(target) if !hidden(target) => {}
+            _ => {
                 result.problems.insert(
                     fact.id.clone(),
                     Diagnostic {

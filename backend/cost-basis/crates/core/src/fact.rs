@@ -331,6 +331,18 @@ pub enum Body {
         fact: FactId,
         reason: String,
     },
+    /// The fiscal period `period` is closed (`period_close/1`, §13): from the close's
+    /// `recorded_at` on, a fact changing anything before the period's end is held for review.
+    /// Reopening is retracting the close.
+    PeriodClose {
+        period: FactId,
+    },
+    /// A fact held by a close is dismissed after review (`dismiss/1`, §13): an event is carried
+    /// into the first open period, a reference is left out. `reason` is for people.
+    Dismiss {
+        fact: FactId,
+        reason: String,
+    },
     /// History that starts partway through: `qty` of `asset` held in `account` at `occurred_at`,
     /// one lot per fact (`opening_balance/1`, §9). `basis` is the lot's total cost; `acquired_at`
     /// its acquisition date, at or before `occurred_at` (default: `occurred_at`).
@@ -424,6 +436,8 @@ impl Fact {
             Body::PeriodDefinition { .. } => "period_definition/1",
             Body::MethodElection { .. } => "method_election/1",
             Body::Retract { .. } => "retract/1",
+            Body::PeriodClose { .. } => "period_close/1",
+            Body::Dismiss { .. } => "dismiss/1",
             Body::OpeningBalance { .. } => "opening_balance/1",
             Body::BasisDeclaration { .. } => "basis_declaration/1",
             Body::PriceObservation { .. } => "price_observation/1",

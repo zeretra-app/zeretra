@@ -42,6 +42,8 @@ pub const KINDS: &[&str] = &[
     "period_definition/1",
     "method_election/1",
     "retract/1",
+    "period_close/1",
+    "dismiss/1",
     "opening_balance/1",
     "basis_declaration/1",
     "price_observation/1",
@@ -86,6 +88,12 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "retract/1" => serde_json::from_value::<RetractV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "period_close/1" => serde_json::from_value::<PeriodCloseV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "dismiss/1" => serde_json::from_value::<DismissV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         "opening_balance/1" => serde_json::from_value::<OpeningBalanceV1>(value.clone())
@@ -476,6 +484,63 @@ impl RetractV1 {
     fn into_fact(self) -> Result<Fact, FactError> {
         bounded("reason", &self.reason, 2048)?;
         let body = Body::Retract {
+            fact: fact_id("fact", self.fact)?,
+            reason: self.reason,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeriodCloseV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    period: String,
+}
+
+impl PeriodCloseV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::PeriodClose {
+            period: fact_id("period", self.period)?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DismissV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    fact: String,
+    reason: String,
+}
+
+impl DismissV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        bounded("reason", &self.reason, 2048)?;
+        let body = Body::Dismiss {
             fact: fact_id("fact", self.fact)?,
             reason: self.reason,
         };

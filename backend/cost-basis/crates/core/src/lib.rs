@@ -9,6 +9,7 @@
 //! cost are conserved by construction (§7.2); the result is rounded only at output (§16).
 
 mod checkpoint;
+mod close;
 mod declaration;
 mod fact;
 mod fee;
@@ -50,9 +51,23 @@ pub const NEUTRAL: &str = "neutral";
 /// Computes a book from facts. Input the engine can't fully understand is refused as a whole,
 /// with every problem found: no partial result is ever produced from it (§3.3).
 pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError>> {
-    let facts = validate(request)?;
-    let links = order::links(&facts);
-    let ordered = order::order(&facts, &links);
+    let Valid {
+        facts,
+        held,
+        review,
+    } = validate(request)?;
+    let carried: BTreeMap<&FactId, &Timestamp> = review
+        .status
+        .iter()
+        .filter_map(|(id, s)| match s {
+            close::Status::Carried(at) => Some((*id, at)),
+            _ => None,
+        })
+        .collect();
+    let links = order::links(&facts, &carried);
+    let mut reached = facts.clone();
+    reached.extend(held.iter().map(|(id, f)| (*id, *f)));
+    let ordered = order::order(&reached, &links, &carried);
     let mut state = plan::State {
         book_method: request.book.method,
         elections: BTreeMap::new(),
@@ -78,7 +93,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
             .checkpoint
             .as_ref()
             .is_some_and(|c| c.elections.iter().any(|e| e.method == Method::SpecId));
-    let fees = fee::fees(&facts);
+    let fees = fee::fees(&facts, &carried);
     let selections = if spec_id {
         selection::selections(&facts, &fees, &request.assets)
     } else {
@@ -115,6 +130,25 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
             break; // effective times are in order
         }
         cut = Some(at.clone());
+        let raise = |kind| Diagnostic {
+            kind,
+            severity: Severity::Warning,
+            at: fact.id.clone(),
+            scope: None,
+            qty: None,
+        };
+        if held.contains_key(&fact.id) {
+            // Held for review (§13): computed as if absent, so it takes no fold position.
+            diagnostics.push(raise(DiagnosticKind::HeldForReview));
+            continue;
+        }
+        if let Body::PeriodClose { .. } = &fact.body {
+            diagnostics.extend(review.problems.get(&fact.id).cloned());
+            continue;
+        }
+        if carried.contains_key(&fact.id) {
+            diagnostics.push(raise(DiagnosticKind::CarriedForward));
+        }
         let seq = next_seq;
         next_seq += 1;
         if let Body::MethodElection {
@@ -175,11 +209,21 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     ))
 }
 
+/// What validation leaves for the fold.
+struct Valid<'a> {
+    /// The facts that count and aren't held, without retractions and dismissals.
+    facts: BTreeMap<&'a FactId, &'a Fact>,
+    /// The facts a close holds (§13): in the fold only to raise `held_for_review`.
+    held: BTreeMap<&'a FactId, &'a Fact>,
+    review: close::Review<'a>,
+}
+
 /// Checks what the fold relies on: a known regime, unique fact IDs, retractions that resolve, and
 /// for every fact that counts: every asset known, every quantity representable in its asset's
-/// scale (§5), carry-over exchanges that change asset, and elections naming fiscal periods.
+/// scale (§5), carry-over exchanges that change asset, elections and closes naming fiscal
+/// periods, and, once a period is closed, every fact's `recorded_at`.
 /// Returns the facts that count, without the retractions: a withdrawn fact is never read again.
-fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<InputError>> {
+fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
     let mut errors = Vec::new();
     let mut error = |at: Option<&FactId>, message: String| {
         errors.push(InputError {
@@ -221,8 +265,39 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
         }
     }
     // Retractions first: a withdrawn fact's content is never checked, so withdrawing it is how a
-    // fact the engine refuses is corrected (§3.4).
-    let retractions = retract::resolve(&all);
+    // fact the engine refuses is corrected (§3.4). Closes, periods and dismissals are never held,
+    // so their standing is known before the review; a retraction a close holds doesn't count.
+    let first = retract::resolve(&all);
+    let counted = |id: &FactId| !first.withdrawn.contains(id) && !first.cyclic.contains(id);
+    let closing = all.values().any(|f| {
+        counted(&f.id)
+            && matches!(&f.body, Body::PeriodClose { period } if all.contains_key(period) && counted(period))
+    });
+    if closing {
+        for fact in &request.facts {
+            if !request.recorded_at.contains_key(&fact.id) {
+                error(
+                    Some(&fact.id),
+                    "no recorded_at, and a period is closed".into(),
+                );
+            }
+        }
+    }
+    let review = close::review(&all, counted, &request.recorded_at);
+    let late = |id: &FactId| matches!(review.of(id), close::Status::Held | close::Status::LeftOut);
+    let retractions = if all
+        .values()
+        .any(|f| matches!(f.body, Body::Retract { .. }) && late(&f.id))
+    {
+        let on_time = all
+            .iter()
+            .filter(|(id, f)| !(matches!(f.body, Body::Retract { .. }) && late(id)))
+            .map(|(id, f)| (*id, *f))
+            .collect();
+        retract::resolve(&on_time)
+    } else {
+        first
+    };
     for id in &retractions.cyclic {
         error(
             Some(id),
@@ -231,6 +306,7 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
     }
     let counts =
         |id: &FactId| !retractions.withdrawn.contains(id) && !retractions.cyclic.contains(id);
+    let mut closed = BTreeSet::new();
     for fact in &request.facts {
         if !counts(&fact.id) {
             continue;
@@ -328,9 +404,29 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
                     error(Some(&fact.id), "a price must quote another asset".into());
                 }
             }
-            Body::Retract { fact: target, .. } => {
+            Body::Retract { fact: target, .. } | Body::Dismiss { fact: target, .. } => {
                 if !all.contains_key(target) {
                     error(Some(&fact.id), format!("{target} isn't a fact"));
+                }
+            }
+            // A close freezes the books up to a fiscal period's end (§13).
+            Body::PeriodClose { period } => {
+                if all.contains_key(period) && !counts(period) {
+                    continue; // its period was withdrawn: inert, a diagnostic in the fold
+                }
+                match all.get(period).map(|f| &f.body) {
+                    Some(Body::PeriodDefinition {
+                        kind: PeriodKind::Fiscal,
+                        ..
+                    }) => {
+                        if !closed.insert(period) {
+                            error(Some(&fact.id), "the period is closed twice".into());
+                        }
+                    }
+                    Some(Body::PeriodDefinition { .. }) => {
+                        error(Some(&fact.id), "a close must name a fiscal period".into());
+                    }
+                    _ => error(Some(&fact.id), format!("{period} isn't a period")),
                 }
             }
         }
@@ -373,12 +469,29 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
             _ => error(Some(&fact.id), format!("{from_period} isn't a period")),
         }
     }
-    if errors.is_empty() {
-        Ok(all
-            .into_iter()
-            .filter(|(id, f)| counts(id) && !matches!(f.body, Body::Retract { .. }))
-            .collect())
-    } else {
-        Err(errors)
+    if !errors.is_empty() {
+        return Err(errors);
     }
+    let mut facts = BTreeMap::new();
+    let mut held = BTreeMap::new();
+    for (id, f) in all {
+        if !counts(id) {
+            continue;
+        }
+        match review.of(id) {
+            close::Status::Held => {
+                held.insert(id, f);
+            }
+            close::Status::LeftOut => {}
+            _ if matches!(f.body, Body::Retract { .. } | Body::Dismiss { .. }) => {}
+            _ => {
+                facts.insert(id, f);
+            }
+        }
+    }
+    Ok(Valid {
+        facts,
+        held,
+        review,
+    })
 }

@@ -511,6 +511,7 @@ fn request(method: Method, facts: Vec<Fact>) -> ComputeRequest {
         facts,
         as_of: None,
         checkpoint: None,
+        recorded_at: BTreeMap::new(),
     }
 }
 
@@ -853,6 +854,121 @@ fn run(method: Method, facts: Vec<Fact>) -> ComputeResult {
     compute(&request(method, facts)).expect("generated input is valid")
 }
 
+fn run_with(
+    method: Method,
+    facts: Vec<Fact>,
+    recorded: &BTreeMap<FactId, Timestamp>,
+    as_of: Option<Timestamp>,
+) -> ComputeResult {
+    let mut req = request(method, facts);
+    req.recorded_at = recorded.clone();
+    req.as_of = as_of;
+    compute(&req).expect("generated input is valid")
+}
+
+/// A history with January's books closed: the fiscal period `pc`, `[0, end)`, closed by `cc`
+/// recorded at second 1000. Each fact is recorded on time (second 500) or, flagged in `late`,
+/// at 2000; those flagged in `dismissed` are dismissed, recorded at 3000 (whether held or not).
+/// `reopen` retracts the close at 1500.
+struct Closed {
+    facts: Vec<Fact>,
+    recorded: BTreeMap<FactId, Timestamp>,
+    /// The model's held facts: recorded late, and changing something before `end`: their own
+    /// time or a named fact's (a link's sides, a joined fee's event) is before it.
+    late: BTreeSet<FactId>,
+    period: Fact,
+    dismissals: Vec<Fact>,
+}
+
+fn closed(base: &[Fact], end: usize, late: &[bool], dismissed: &[bool], reopen: bool) -> Closed {
+    let flag = |flags: &[bool], i: usize| flags.get(i).copied().unwrap_or(false);
+    let time: BTreeMap<&FactId, &Timestamp> =
+        base.iter().map(|f| (&f.id, &f.occurred_at)).collect();
+    // A fee reaches its event's time only when it's paid as part of it (§9.4).
+    let joinable: BTreeSet<&FactId> = base
+        .iter()
+        .filter(|f| matches!(f.body, Body::Exchange(_) | Body::TransferOut(_)))
+        .map(|f| &f.id)
+        .collect();
+    let mut recorded = BTreeMap::new();
+    let mut held = BTreeSet::new();
+    let mut dismissals = Vec::new();
+    for (i, f) in base.iter().enumerate() {
+        let named: Vec<&FactId> = match &f.body {
+            Body::TransferLink { out, into } => vec![out, into],
+            Body::Fee {
+                for_event: Some(e), ..
+            } if joinable.contains(e) => vec![e],
+            _ => Vec::new(),
+        };
+        let reach = named
+            .into_iter()
+            .filter_map(|n| time.get(n).copied())
+            .chain([&f.occurred_at])
+            .min()
+            .expect("its own time");
+        let is_late = flag(late, i);
+        recorded.insert(f.id.clone(), at(if is_late { 2000 } else { 500 }));
+        if is_late && reach < &at(end) {
+            held.insert(f.id.clone());
+        }
+        if flag(dismissed, i) {
+            // When it was written means nothing to the fold: what it changes is decided by
+            // `recorded_at`. Dated first, it's never after a resume's cut by time alone.
+            let d = Fact {
+                id: id(format!("d{i:03}")),
+                occurred_at: at(0),
+                source: "test".into(),
+                source_sequence: None,
+                body: Body::Dismiss {
+                    fact: f.id.clone(),
+                    reason: "test".into(),
+                },
+            };
+            recorded.insert(d.id.clone(), at(3000));
+            dismissals.push(d);
+        }
+    }
+    let period = Fact {
+        id: id("pc".into()),
+        occurred_at: at(0),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::PeriodDefinition {
+            start: at(0),
+            end: at(end),
+            kind: PeriodKind::Fiscal,
+        },
+    };
+    let close = Fact {
+        id: id("cc".into()),
+        occurred_at: at(1000),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::PeriodClose {
+            period: period.id.clone(),
+        },
+    };
+    recorded.insert(period.id.clone(), at(0));
+    recorded.insert(close.id.clone(), at(1000));
+    let mut facts = base.to_vec();
+    facts.push(period.clone());
+    facts.push(close.clone());
+    facts.extend(dismissals.iter().cloned());
+    if reopen {
+        let r = retract("rc", &close.id, at(1500));
+        recorded.insert(r.id.clone(), at(1500));
+        facts.push(r);
+    }
+    Closed {
+        facts,
+        recorded,
+        late: held,
+        period,
+        dismissals,
+    }
+}
+
 fn method() -> impl Strategy<Value = Method> {
     prop::sample::select(METHODS.to_vec())
 }
@@ -1172,6 +1288,16 @@ fn feasible(ops: Vec<Op>) -> Vec<Op> {
 /// Computes `facts` in pieces: up to each cut in turn, each piece resuming from the last one's
 /// checkpoint, then the rest. With `minimal`, a resume gets only `facts_to_resume`.
 fn in_pieces(method: Method, facts: &[Fact], cuts: &[Timestamp], minimal: bool) -> ComputeResult {
+    in_pieces_with(method, facts, &BTreeMap::new(), cuts, minimal)
+}
+
+fn in_pieces_with(
+    method: Method,
+    facts: &[Fact],
+    recorded: &BTreeMap<FactId, Timestamp>,
+    cuts: &[Timestamp],
+    minimal: bool,
+) -> ComputeResult {
     let mut checkpoint = None;
     let mut realizations = Vec::new();
     let mut income = Vec::new();
@@ -1190,6 +1316,7 @@ fn in_pieces(method: Method, facts: &[Fact], cuts: &[Timestamp], minimal: bool) 
         let mut req = request(method, given);
         req.as_of = as_of;
         req.checkpoint = checkpoint.take();
+        req.recorded_at = recorded.clone();
         let piece = compute(&req).expect("resumable");
         realizations.extend(piece.realizations.iter().cloned());
         income.extend(piece.income.iter().cloned());
@@ -1778,6 +1905,105 @@ proptest! {
         prop_assert_eq!(got.diagnostics, want.diagnostics);
     }
 
+    /// A fact recorded after a close that would change the closed books is held (§13): computed
+    /// as if absent, everywhere, with `held_for_review` at it and nothing else changed.
+    #[test]
+    fn a_held_fact_is_computed_as_absent(
+        ops in history(None, true, true),
+        method in method(),
+        end in 1usize..420,
+        late in prop::collection::vec(any::<bool>(), 120),
+    ) {
+        let base = facts(&ops);
+        let c = closed(&base, end, &late, &[], false);
+        let got = run_with(method, c.facts, &c.recorded, None);
+        let mut kept: Vec<Fact> = base.into_iter().filter(|f| !c.late.contains(&f.id)).collect();
+        kept.push(c.period);
+        let want = run(method, kept);
+        prop_assert_eq!(got.realizations, want.realizations);
+        prop_assert_eq!(got.income, want.income);
+        prop_assert_eq!(got.expenses, want.expenses);
+        prop_assert_eq!(got.open, want.open);
+        let (held, rest): (Vec<_>, Vec<_>) = got
+            .diagnostics
+            .into_iter()
+            .partition(|d| d.kind == DiagnosticKind::HeldForReview);
+        prop_assert_eq!(rest, want.diagnostics);
+        let held: BTreeSet<FactId> = held.into_iter().map(|d| d.at).collect();
+        prop_assert_eq!(held, c.late);
+    }
+
+    /// A close's books never change (§13): up to the period's end, any late facts, held or
+    /// dismissed in any mix, give exactly the books without them.
+    #[test]
+    fn closed_books_never_change(
+        ops in history(None, true, true),
+        method in method(),
+        end in 1usize..420,
+        late in prop::collection::vec(any::<bool>(), 120),
+        dismissed in prop::collection::vec(any::<bool>(), 120),
+    ) {
+        let base = facts(&ops);
+        let c = closed(&base, end, &late, &dismissed, false);
+        let before = Some(at(end - 1));
+        let got = run_with(method, c.facts, &c.recorded, before.clone());
+        let mut kept: Vec<Fact> = base.into_iter().filter(|f| !c.late.contains(&f.id)).collect();
+        kept.push(c.period);
+        let want = run_with(method, kept, &BTreeMap::new(), before);
+        prop_assert_eq!(got.realizations, want.realizations);
+        prop_assert_eq!(got.income, want.income);
+        prop_assert_eq!(got.expenses, want.expenses);
+        prop_assert_eq!(got.open, want.open);
+        let rest: Vec<_> = got
+            .diagnostics
+            .into_iter()
+            .filter(|d| d.kind != DiagnosticKind::HeldForReview)
+            .collect();
+        prop_assert_eq!(rest, want.diagnostics);
+    }
+
+    /// Reopening is retracting the close (§13): the books are exactly those of a period never
+    /// closed, dismissals and all.
+    #[test]
+    fn a_reopened_period_was_never_closed(
+        (ops, elections) in history(None, true, true)
+            .prop_flat_map(|ops| { let n = ops.len(); (Just(ops), elections(n, &METHODS)) }),
+        method in method(),
+        end in 1usize..420,
+        late in prop::collection::vec(any::<bool>(), 120),
+        dismissed in prop::collection::vec(any::<bool>(), 120),
+    ) {
+        let mut base = facts(&ops);
+        base.extend(elections);
+        let c = closed(&base, end, &late, &dismissed, true);
+        let got = run_with(method, c.facts, &c.recorded, None);
+        let mut never = base;
+        never.push(c.period);
+        never.extend(c.dismissals);
+        prop_assert_eq!(got, run(method, never));
+    }
+
+    /// Resuming equals computing from zero with closes, held and dismissed facts, and elections,
+    /// cut anywhere: what's held or carried doesn't depend on where the fold is split.
+    #[test]
+    fn resume_equals_full_with_closes(
+        (ops, elections) in history(None, true, true)
+            .prop_flat_map(|ops| { let n = ops.len(); (Just(ops), elections(n, &METHODS)) }),
+        method in method(),
+        end in 1usize..420,
+        late in prop::collection::vec(any::<bool>(), 120),
+        dismissed in prop::collection::vec(any::<bool>(), 120),
+        cut_picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let mut base = facts(&ops);
+        base.extend(elections);
+        let c = closed(&base, end, &late, &dismissed, false);
+        let full = run_with(method, c.facts.clone(), &c.recorded, None);
+        let pieces = in_pieces_with(method, &c.facts, &c.recorded, &cuts(&ops, &cut_picks), minimal);
+        prop_assert_eq!(pieces, full);
+    }
+
     /// Withdrawing a fact is leaving it out (§3.4): a history with retraction chains, elections
     /// included, gives exactly what the history without the withdrawn facts and the retractions
     /// gives, checkpoint included. Retracting a retraction brings its fact back.
@@ -2167,5 +2393,100 @@ fn an_opening_balance_cant_be_acquired_after_it_holds() {
             .unwrap_err()
             .len(),
         1
+    );
+}
+
+/// A close freezes the books up to a fiscal period's end, judged by `recorded_at` (§13): a close
+/// naming anything but a fiscal period, a period closed twice, a dismissal naming no fact, and
+/// any fact without `recorded_at` once a period is closed are refused.
+#[test]
+fn closes_that_cant_be_judged_are_refused() {
+    let period = |name: &str, kind| Fact {
+        id: id(name.into()),
+        occurred_at: at(0),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::PeriodDefinition {
+            start: at(0),
+            end: at(100),
+            kind,
+        },
+    };
+    let close = |name: &str, period: &str| Fact {
+        id: id(name.into()),
+        occurred_at: at(200),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::PeriodClose {
+            period: id(period.into()),
+        },
+    };
+    let dismiss = |name: &str, target: &str| Fact {
+        id: id(name.into()),
+        occurred_at: at(300),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::Dismiss {
+            fact: id(target.into()),
+            reason: "test".into(),
+        },
+    };
+    let all_recorded = |facts: &[Fact]| -> BTreeMap<FactId, Timestamp> {
+        facts.iter().map(|f| (f.id.clone(), at(500))).collect()
+    };
+    let refused = |facts: Vec<Fact>, recorded: BTreeMap<FactId, Timestamp>| {
+        let mut req = request(Method::Fifo, facts);
+        req.recorded_at = recorded;
+        compute(&req).unwrap_err()
+    };
+    let custom = vec![period("p", PeriodKind::Custom), close("c", "p")];
+    assert_eq!(
+        refused(custom.clone(), all_recorded(&custom))[0].message,
+        "a close must name a fiscal period"
+    );
+    let twice = vec![
+        period("p", PeriodKind::Fiscal),
+        close("c", "p"),
+        close("c2", "p"),
+    ];
+    assert_eq!(
+        refused(twice.clone(), all_recorded(&twice))[0].message,
+        "the period is closed twice"
+    );
+    let nowhere = vec![close("c", "p")];
+    assert_eq!(
+        refused(nowhere.clone(), all_recorded(&nowhere))[0].message,
+        "p isn't a period"
+    );
+    let stray = vec![
+        period("p", PeriodKind::Fiscal),
+        close("c", "p"),
+        dismiss("d", "x"),
+    ];
+    assert_eq!(
+        refused(stray.clone(), all_recorded(&stray))[0].message,
+        "x isn't a fact"
+    );
+    let unrecorded = vec![period("p", PeriodKind::Fiscal), close("c", "p")];
+    let errors = refused(unrecorded, BTreeMap::new());
+    assert_eq!(errors.len(), 2);
+    assert!(
+        errors
+            .iter()
+            .all(|e| e.message == "no recorded_at, and a period is closed")
+    );
+    // A withdrawn period: the close is inert, an invalid_close in the fold, and nothing else.
+    let mut facts = vec![period("p", PeriodKind::Fiscal), close("c", "p")];
+    facts.push(retract("r", &id("p".into()), at(400)));
+    let mut req = request(Method::Fifo, facts.clone());
+    req.recorded_at = all_recorded(&facts);
+    let result = compute(&req).expect("an inert close is valid");
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .map(|d| d.kind)
+            .collect::<Vec<_>>(),
+        [DiagnosticKind::InvalidClose]
     );
 }

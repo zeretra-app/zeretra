@@ -5,7 +5,9 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
 use zeretra_cost_basis_contract::{VECTORS_DIR, json_files, load_case};
-use zeretra_cost_basis_core::{AssetId, Book, ComputeRequest, Fact, compute, facts_to_resume};
+use zeretra_cost_basis_core::{
+    AssetId, Book, ComputeRequest, Fact, FactId, Timestamp, compute, facts_to_resume,
+};
 use zeretra_cost_basis_json::{
     checkpoint_from_json, checkpoint_to_json, method, parse_fact, render,
 };
@@ -53,6 +55,16 @@ fn engine_matches_every_vector() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
 }
 
+/// A case's `recorded_at`, as the engine takes it.
+fn recorded_at(
+    case: &zeretra_cost_basis_contract::Case,
+) -> Result<BTreeMap<FactId, Timestamp>, String> {
+    case.recorded_at
+        .iter()
+        .map(|(id, at)| Ok((FactId::new(id.clone())?, Timestamp::parse(at)?)))
+        .collect()
+}
+
 fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
     let assets: BTreeMap<AssetId, u32> = case
         .assets
@@ -77,6 +89,7 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         facts,
         as_of: None,
         checkpoint: None,
+        recorded_at: recorded_at(case)?,
     };
     let result = compute(&request).map_err(|e| format!("input refused: {e:?}"))?;
     let actual = render(&result, &assets, &reporting_currency);
@@ -128,12 +141,14 @@ fn every_vector_resumes_at_every_cut() {
                 .expect("an asset ID"),
             regime: case.book.regime.clone(),
         };
+        let recorded_at = recorded_at(&case).expect("recorded_at parses");
         let request = |facts: Vec<Fact>| ComputeRequest {
             book: book.clone(),
             assets: assets.clone(),
             facts,
             as_of: None,
             checkpoint: None,
+            recorded_at: recorded_at.clone(),
         };
         let full = compute(&request(facts.clone())).expect("computes");
         let mut cuts: Vec<_> = facts.iter().map(|f| f.occurred_at.clone()).collect();

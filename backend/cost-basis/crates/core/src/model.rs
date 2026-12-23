@@ -47,6 +47,9 @@ pub struct ComputeRequest {
     pub as_of: Option<Timestamp>,
     /// Resume from this instead of from zero (§14).
     pub checkpoint: Option<Checkpoint>,
+    /// When the system learned each fact (record metadata, §3). Needed for every fact once a
+    /// period is closed (§13): a close holds what was recorded after it.
+    pub recorded_at: BTreeMap<FactId, Timestamp>,
 }
 
 /// An account (or wallet) and an asset (§6).
@@ -204,6 +207,13 @@ pub enum DiagnosticKind {
     ConflictingPrices,
     /// A fee naming a fact that isn't there (§9.4). It's paid as an expense at its own time.
     InvalidFee,
+    /// A close naming a withdrawn period (§13). It closes nothing.
+    InvalidClose,
+    /// A fact recorded after a close that would change the closed books (§13). It's computed as
+    /// if absent, until the period is reopened or the fact dismissed; later periods may change.
+    HeldForReview,
+    /// A dismissed fact (§13), folded at the end of the closed periods instead of at its time.
+    CarriedForward,
 }
 
 impl DiagnosticKind {
@@ -228,6 +238,9 @@ impl DiagnosticKind {
             Self::InvalidPrice => "invalid_price",
             Self::ConflictingPrices => "conflicting_prices",
             Self::InvalidFee => "invalid_fee",
+            Self::InvalidClose => "invalid_close",
+            Self::HeldForReview => "held_for_review",
+            Self::CarriedForward => "carried_forward",
         }
     }
 

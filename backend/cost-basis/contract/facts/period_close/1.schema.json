@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:period_close:1",
+  "title": "period_close/1",
+  "description": "Closes a fiscal period (docs/cost-basis-model.md §13): the user approves its books. From the close's recorded_at on, a fact recorded later that would change anything before the period's end is held for review: computed as if absent until the period is reopened or the fact dismissed. Reopening is a retraction of the close. The frozen output and checkpoint are stored by ledger beside it, not in it. Naming something other than a fiscal period, or closing one period twice, make the input refused; once a period is closed, every fact needs its recorded_at.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "period_close/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When the close was made. What a close holds is decided by recorded_at, not by this.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "period": {
+      "description": "The ID of the fiscal period_definition closed.",
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "period"
+  ],
+  "additionalProperties": false
+}

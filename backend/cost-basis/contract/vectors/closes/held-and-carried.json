@@ -1,0 +1,314 @@
+{
+  "description": "A fact recorded after a close that would change the closed books is held: computed as if absent. Dismissed, an event is folded at the closed period's end instead, keeping its own date.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "period_definition/1",
+      "id": "p1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-01-01T00:00:00.000000Z",
+      "end": "2026-02-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "4"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "60.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-01-10T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "75.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f4",
+      "occurred_at": "2026-01-20T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "2"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "40.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "period_close/1",
+      "id": "c1",
+      "occurred_at": "2026-02-05T00:00:00.000000Z",
+      "source": "user",
+      "period": "p1"
+    },
+    {
+      "schema_version": "dismiss/1",
+      "id": "d1",
+      "occurred_at": "2026-02-12T00:00:00.000000Z",
+      "source": "user",
+      "fact": "f3",
+      "reason": "Reviewed: keep the closed books."
+    },
+    {
+      "schema_version": "fee/1",
+      "id": "n1",
+      "occurred_at": "2026-02-12T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "5.00",
+      "for_event": "f3"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f5",
+      "occurred_at": "2026-02-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "8"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "120.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "recorded_at": {
+    "p1": "2026-01-01T00:00:00.000000Z",
+    "f0": "2026-01-01T00:00:00.000000Z",
+    "f1": "2026-01-02T00:00:00.000000Z",
+    "f2": "2026-01-03T00:00:00.000000Z",
+    "f3": "2026-02-10T00:00:00.000000Z",
+    "f4": "2026-02-10T00:00:00.000000Z",
+    "c1": "2026-02-05T00:00:00.000000Z",
+    "d1": "2026-02-12T00:00:00.000000Z",
+    "n1": "2026-02-12T00:00:00.000000Z",
+    "f5": "2026-02-01T00:00:00.000000Z"
+  },
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "4",
+        "proceeds": "60.00",
+        "basis": "40.00",
+        "gain": "20.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "4",
+            "cost": "40.00"
+          }
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "75.00",
+        "proceeds": "75.00",
+        "basis": "75.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "75.00",
+            "cost": "75.00"
+          }
+        ]
+      },
+      {
+        "event": "f5",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "8",
+        "proceeds": "120.00",
+        "basis": "92.00",
+        "gain": "28.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1",
+              "event": "f2"
+            },
+            "qty": "6",
+            "cost": "60.00"
+          },
+          {
+            "node": {
+              "origin": "f3"
+            },
+            "qty": "2",
+            "cost": "32.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "820.00",
+        "cost": "820.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "60.00",
+        "cost": "60.00",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f5"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "120.00",
+        "cost": "120.00",
+        "acquired_at": "2026-02-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f3",
+          "event": "f5"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "3",
+        "cost": "48.00",
+        "acquired_at": "2026-01-10T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "held_for_review",
+        "severity": "warning",
+        "at": "f4"
+      },
+      {
+        "kind": "carried_forward",
+        "severity": "warning",
+        "at": "f3"
+      }
+    ]
+  }
+}
