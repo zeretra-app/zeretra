@@ -265,6 +265,8 @@ pub(crate) struct Plan {
 pub(crate) struct RawRealization {
     pub event: FactId,
     pub scope: Scope,
+    /// The reporting currency its money is in.
+    pub currency: AssetId,
     pub qty: BigInt,
     pub proceeds: Cost,
     pub basis: Cost,
@@ -277,6 +279,7 @@ pub(crate) struct RawRealization {
 pub(crate) struct RawExpense {
     pub event: FactId,
     pub scope: Scope,
+    pub currency: AssetId,
     pub qty: BigInt,
     pub kind: ExpenseKind,
     pub cost: Cost,
@@ -626,6 +629,7 @@ pub(crate) fn apply(
         .zip(expense_costs)
         .map(|(e, cost)| RawExpense {
             event: event.clone(),
+            currency: state.reporting_currency.clone(),
             scope: e.scope,
             qty: e.qty,
             kind: e.kind,
@@ -640,6 +644,7 @@ pub(crate) fn apply(
         .zip(edges)
         .map(|(((r, basis), deduct), edges)| RawRealization {
             event: event.clone(),
+            currency: state.reporting_currency.clone(),
             proceeds: match (&r.proceeds, &deduct) {
                 (Some(p), Some(d)) => Some(p - d),
                 _ => None,

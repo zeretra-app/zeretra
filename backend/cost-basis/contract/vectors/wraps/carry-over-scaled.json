@@ -102,6 +102,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "300.00",
         "proceeds": "300.00",
         "basis": "300.00",
@@ -122,6 +123,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "200.00",
         "proceeds": "200.00",
         "basis": "200.00",
@@ -143,6 +145,7 @@
           "account": "acct-1",
           "asset": "WSTX"
         },
+        "currency": "USD",
         "qty": "1.00000000",
         "proceeds": "400.00",
         "basis": "156.25",
@@ -171,6 +174,7 @@
           "account": "acct-1",
           "asset": "ETH"
         },
+        "currency": "USD",
         "qty": "0.50000000",
         "cost": "100.00",
         "acquired_at": "2026-01-03T00:00:00.000000Z"
@@ -184,6 +188,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "500.00",
         "cost": "500.00",
         "acquired_at": "2026-01-01T00:00:00.000000Z"
@@ -196,6 +201,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "400.00",
         "cost": "400.00",
         "acquired_at": "2026-02-01T00:00:00.000000Z"
@@ -209,6 +215,7 @@
           "account": "acct-1",
           "asset": "WSTX"
         },
+        "currency": "USD",
         "qty": "0.92000000",
         "cost": "143.75",
         "acquired_at": "2026-01-02T00:00:00.000000Z"
@@ -222,6 +229,7 @@
           "account": "acct-1",
           "asset": "WSTX"
         },
+        "currency": "USD",
         "qty": "0.48000000",
         "cost": "100.00",
         "acquired_at": "2026-01-03T00:00:00.000000Z"

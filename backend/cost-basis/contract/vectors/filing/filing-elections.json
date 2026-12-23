@@ -1,0 +1,132 @@
+{
+  "description": "Filing elections name the fiscal periods a regime's book is filed for: this neutral book lists January and March, not February (another regime's) nor April (withdrawn, so invalid_election); no number changes.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "period_definition/1",
+      "id": "p1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-01-01T00:00:00.000000Z",
+      "end": "2026-02-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p2",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-02-01T00:00:00.000000Z",
+      "end": "2026-03-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p3",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-03-01T00:00:00.000000Z",
+      "end": "2026-04-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p4",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-04-01T00:00:00.000000Z",
+      "end": "2026-05-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "100.00"
+    },
+    {
+      "schema_version": "filing_election/1",
+      "id": "g1",
+      "occurred_at": "2026-03-10T00:00:00.000000Z",
+      "source": "user",
+      "regime": "neutral",
+      "period": "p1"
+    },
+    {
+      "schema_version": "filing_election/1",
+      "id": "g2",
+      "occurred_at": "2026-03-10T00:00:00.000000Z",
+      "source": "user",
+      "regime": "regime-x@2026",
+      "period": "p2"
+    },
+    {
+      "schema_version": "filing_election/1",
+      "id": "g3",
+      "occurred_at": "2026-03-10T00:00:00.000000Z",
+      "source": "user",
+      "regime": "neutral",
+      "period": "p3"
+    },
+    {
+      "schema_version": "filing_election/1",
+      "id": "g4",
+      "occurred_at": "2026-04-02T00:00:00.000000Z",
+      "source": "user",
+      "regime": "neutral",
+      "period": "p4"
+    },
+    {
+      "schema_version": "retract/1",
+      "id": "r1",
+      "occurred_at": "2026-04-03T00:00:00.000000Z",
+      "source": "user",
+      "fact": "p4",
+      "reason": "Wrong period."
+    }
+  ],
+  "expected": {
+    "realizations": [],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "cost": "100.00",
+        "acquired_at": "2026-01-05T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "invalid_election",
+        "severity": "error",
+        "at": "g4"
+      }
+    ],
+    "filing": [
+      "p1",
+      "p3"
+    ]
+  }
+}

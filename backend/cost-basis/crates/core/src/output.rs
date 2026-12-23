@@ -1,7 +1,8 @@
 //! Turns the fold's exact results into the engine's output (spec §15, §16): every money value
-//! exact and rounded to the reporting currency's minor unit.
+//! exact and rounded to its currency's minor unit: the reporting currency in force at the entry's
+//! event (§10.1), and for open holdings the one in force at the end.
 
-use crate::fact::FactId;
+use crate::fact::{AssetId, FactId};
 use crate::model::{
     ComputeResult, Diagnostic, Edge, Expense, Holding, Income, Money, Open, Realization,
 };
@@ -13,21 +14,26 @@ use num_traits::Signed;
 pub(crate) fn result(
     state: &State,
     raws: Vec<RawRealization>,
-    income: Vec<(FactId, IncomeEntry)>,
+    income: Vec<(FactId, AssetId, IncomeEntry)>,
     expenses: Vec<RawExpense>,
     diagnostics: Vec<Diagnostic>,
+    filing: Vec<FactId>,
     checkpoint: crate::checkpoint::Checkpoint,
 ) -> ComputeResult {
-    let scale = state.scale(&state.reporting_currency);
-    let money = |exact: &BigRational| Money {
-        exact: exact.clone(),
-        rounded: round_half_even(exact, scale),
+    let in_currency = |currency: &AssetId| {
+        let scale = state.scale(currency);
+        move |exact: &BigRational| Money {
+            exact: exact.clone(),
+            rounded: round_half_even(exact, scale),
+        }
     };
-    let minor = BigRational::from_integer(pow10(scale));
 
     let realizations = raws
         .into_iter()
         .map(|raw| {
+            let scale = state.scale(&raw.currency);
+            let money = in_currency(&raw.currency);
+            let minor = BigRational::from_integer(pow10(scale));
             let proceeds = raw.proceeds.as_ref().map(money);
             let basis = raw.basis.as_ref().map(money);
             let known: Option<Vec<&BigRational>> =
@@ -65,6 +71,7 @@ pub(crate) fn result(
                 override_valued: raw.override_valued,
                 event: raw.event,
                 scope: raw.scope,
+                currency: raw.currency,
                 qty: raw.qty,
                 proceeds,
                 basis,
@@ -76,27 +83,31 @@ pub(crate) fn result(
 
     let income = income
         .into_iter()
-        .map(|(event, i)| Income {
+        .map(|(event, currency, i)| Income {
             event,
             scope: i.scope,
+            value: i.value.as_ref().map(in_currency(&currency)),
+            currency,
             qty: i.qty,
             kind: i.kind,
             accrued_at: i.accrued_at,
-            value: i.value.as_ref().map(money),
             override_valued: i.override_valued,
         })
         .collect();
     let expenses = expenses
         .into_iter()
         .map(|e| Expense {
+            cost: e.cost.as_ref().map(in_currency(&e.currency)),
             event: e.event,
             scope: e.scope,
+            currency: e.currency,
             qty: e.qty,
             kind: e.kind,
-            cost: e.cost.as_ref().map(money),
         })
         .collect();
 
+    let currency = &state.reporting_currency;
+    let money = in_currency(currency);
     let mut open = Vec::new();
     for (scope, holdings) in &state.holdings {
         if state.blocked.contains(scope) {
@@ -109,6 +120,7 @@ pub(crate) fn result(
                 open.extend(lots.into_iter().map(|lot| Open {
                     holding: Holding::Node(lot.id.clone()),
                     scope: scope.clone(),
+                    currency: currency.clone(),
                     qty: lot.qty.clone(),
                     cost: lot.cost.as_ref().map(money),
                     acquired_at: Some(lot.acquired_at.clone()),
@@ -117,6 +129,7 @@ pub(crate) fn result(
             Holdings::Pool(pool) if pool.qty.is_positive() => open.push(Open {
                 holding: Holding::Pool(pool.state.clone().expect("a non-empty pool has a state")),
                 scope: scope.clone(),
+                currency: currency.clone(),
                 qty: pool.qty.clone(),
                 cost: pool.cost.as_ref().map(money),
                 acquired_at: None,
@@ -131,6 +144,7 @@ pub(crate) fn result(
         expenses,
         open,
         diagnostics,
+        filing,
         checkpoint,
     }
 }

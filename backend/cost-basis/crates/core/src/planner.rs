@@ -201,7 +201,9 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
             valuation,
             &mut plan,
         ),
-        Body::MethodElection { .. } => unreachable!("the core folds elections itself"),
+        Body::MethodElection { .. }
+        | Body::ReportingCurrency { .. }
+        | Body::FilingElection { .. } => unreachable!("the core folds elections itself"),
         Body::Retract { .. } => unreachable!("retractions are resolved before the fold"),
         Body::PeriodClose { .. } => unreachable!("the core folds closes itself"),
         Body::Dismiss { .. } => unreachable!("dismissals are resolved before the fold"),

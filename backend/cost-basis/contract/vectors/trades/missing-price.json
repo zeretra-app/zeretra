@@ -70,6 +70,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "100.00",
         "proceeds": "100.00",
         "basis": "100.00",
@@ -90,6 +91,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "1",
         "basis": "100.00",
         "edges": [
@@ -117,6 +119,7 @@
           "account": "acct-1",
           "asset": "ETH"
         },
+        "currency": "USD",
         "qty": "2.00000000",
         "acquired_at": "2026-01-03T00:00:00.000000Z"
       }

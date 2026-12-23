@@ -1,0 +1,235 @@
+{
+  "description": "A reporting-currency election from a closed period, written after the close, is held, and so is the price observed for it, though written in an open period; one from the next period takes effect. A filing election for the closed period is held as well.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "EUR",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "EUR",
+      "scale": 2
+    },
+    {
+      "id": "USD",
+      "scale": 2
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "period_definition/1",
+      "id": "p1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-01-01T00:00:00.000000Z",
+      "end": "2026-02-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p2",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-02-01T00:00:00.000000Z",
+      "end": "2026-03-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "EUR",
+      "qty": "100.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "EUR",
+        "qty": "60.00"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "66.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "period_close/1",
+      "id": "k1",
+      "occurred_at": "2026-02-05T00:00:00.000000Z",
+      "source": "user",
+      "period": "p1"
+    },
+    {
+      "schema_version": "reporting_currency/1",
+      "id": "c1",
+      "occurred_at": "2026-02-10T00:00:00.000000Z",
+      "source": "user",
+      "currency": "USD",
+      "from_period": "p1"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "o1",
+      "occurred_at": "2026-02-10T00:00:00.000000Z",
+      "source": "oracle",
+      "asset": "EUR",
+      "quote": "USD",
+      "price": "1.1",
+      "observer": "oracle",
+      "for_event": "c1"
+    },
+    {
+      "schema_version": "reporting_currency/1",
+      "id": "c2",
+      "occurred_at": "2026-02-10T00:00:00.000000Z",
+      "source": "user",
+      "currency": "USD",
+      "from_period": "p2"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "o2",
+      "occurred_at": "2026-02-10T00:00:00.000000Z",
+      "source": "oracle",
+      "asset": "EUR",
+      "quote": "USD",
+      "price": "1.2",
+      "observer": "oracle",
+      "for_event": "c2"
+    },
+    {
+      "schema_version": "filing_election/1",
+      "id": "g1",
+      "occurred_at": "2026-02-10T00:00:00.000000Z",
+      "source": "user",
+      "regime": "neutral",
+      "period": "p1"
+    },
+    {
+      "schema_version": "filing_election/1",
+      "id": "g2",
+      "occurred_at": "2026-02-10T00:00:00.000000Z",
+      "source": "user",
+      "regime": "neutral",
+      "period": "p2"
+    }
+  ],
+  "recorded_at": {
+    "p1": "2026-01-01T00:00:00.000000Z",
+    "p2": "2026-01-01T00:00:00.000000Z",
+    "f0": "2026-01-02T00:00:00.000000Z",
+    "f1": "2026-01-03T00:00:00.000000Z",
+    "k1": "2026-02-05T00:00:00.000000Z",
+    "c1": "2026-02-10T00:00:00.000000Z",
+    "o1": "2026-02-10T00:00:00.000000Z",
+    "c2": "2026-02-10T00:00:00.000000Z",
+    "o2": "2026-02-10T00:00:00.000000Z",
+    "g1": "2026-02-10T00:00:00.000000Z",
+    "g2": "2026-02-10T00:00:00.000000Z"
+  },
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "EUR"
+        },
+        "currency": "EUR",
+        "qty": "60.00",
+        "proceeds": "60.00",
+        "basis": "60.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "60.00",
+            "cost": "60.00"
+          }
+        ]
+      },
+      {
+        "event": "c2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "EUR",
+        "qty": "66.00",
+        "proceeds": "55.00",
+        "basis": "60.00",
+        "gain": "-5.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "66.00",
+            "cost": "60.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "EUR"
+        },
+        "currency": "USD",
+        "qty": "40.00",
+        "cost": "48.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "c2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "66.00",
+        "cost": "66.00",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "held_for_review",
+        "severity": "warning",
+        "at": "c1"
+      },
+      {
+        "kind": "held_for_review",
+        "severity": "warning",
+        "at": "g1"
+      },
+      {
+        "kind": "held_for_review",
+        "severity": "warning",
+        "at": "o1"
+      }
+    ],
+    "filing": [
+      "p2"
+    ]
+  }
+}

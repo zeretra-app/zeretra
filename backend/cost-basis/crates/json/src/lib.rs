@@ -41,6 +41,8 @@ pub const KINDS: &[&str] = &[
     "lot_select/1",
     "period_definition/1",
     "method_election/1",
+    "reporting_currency/1",
+    "filing_election/1",
     "retract/1",
     "period_close/1",
     "dismiss/1",
@@ -85,6 +87,12 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "method_election/1" => serde_json::from_value::<MethodElectionV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "reporting_currency/1" => serde_json::from_value::<ReportingCurrencyV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "filing_election/1" => serde_json::from_value::<FilingElectionV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         "retract/1" => serde_json::from_value::<RetractV1>(value.clone())
@@ -470,6 +478,65 @@ impl MethodElectionV1 {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ReportingCurrencyV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    currency: String,
+    from_period: String,
+}
+
+impl ReportingCurrencyV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::ReportingCurrency {
+            currency: asset(self.currency)?,
+            from_period: fact_id("from_period", self.from_period)?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilingElectionV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    regime: String,
+    period: String,
+}
+
+impl FilingElectionV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        bounded("regime", &self.regime, 64)?;
+        let body = Body::FilingElection {
+            regime: self.regime,
+            period: fact_id("period", self.period)?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RetractV1 {
     schema_version: String,
     id: String,
@@ -827,35 +894,29 @@ pub fn method(name: &str) -> Option<core::Method> {
     })
 }
 
-/// Renders a result as JSON: `realizations`, `income`, `expenses`, `open` and `diagnostics` (the
-/// format is described in `contract/vectors/README.md`). Quantities are written at their asset's
-/// scale, money at the reporting currency's; an exact value is added beside a rounded one only
-/// when they differ.
-pub fn render(
-    result: &ComputeResult,
-    assets: &BTreeMap<AssetId, u32>,
-    reporting_currency: &AssetId,
-) -> Value {
-    let r = Renderer {
-        assets,
-        money_scale: assets[reporting_currency],
-    };
+/// Renders a result as JSON: `realizations`, `income`, `expenses`, `open`, `diagnostics` and
+/// `filing` (the format is described in `contract/vectors/README.md`). Quantities are written at
+/// their asset's scale, money at its currency's (each entry names it); an exact value is added
+/// beside a rounded one only when they differ.
+pub fn render(result: &ComputeResult, assets: &BTreeMap<AssetId, u32>) -> Value {
+    let r = Renderer { assets };
     json!({
         "realizations": result.realizations.iter().map(|x| {
             let mut out = Map::new();
             out.insert("event".into(), x.event.as_str().into());
             out.insert("scope".into(), scope(&x.scope));
+            out.insert("currency".into(), x.currency.as_str().into());
             out.insert("qty".into(), r.qty(&x.scope.asset, &x.qty).into());
-            r.money(&mut out, "proceeds", x.proceeds.as_ref());
-            r.money(&mut out, "basis", x.basis.as_ref());
+            r.money(&mut out, &x.currency, "proceeds", x.proceeds.as_ref());
+            r.money(&mut out, &x.currency, "basis", x.basis.as_ref());
             if let Some(gain) = &x.gain {
-                out.insert("gain".into(), units(gain, r.money_scale).into());
+                out.insert("gain".into(), units(gain, assets[&x.currency]).into());
             }
             out.insert("edges".into(), x.edges.iter().map(|e| {
                 let mut edge = Map::new();
                 holding(&mut edge, &e.from);
                 edge.insert("qty".into(), r.qty(&x.scope.asset, &e.qty).into());
-                r.money(&mut edge, "cost", e.cost.as_ref());
+                r.money(&mut edge, &x.currency, "cost", e.cost.as_ref());
                 Value::Object(edge)
             }).collect());
             let flags: Vec<&str> = [(x.incomplete, "incomplete"), (x.override_valued, "override_valued")]
@@ -871,12 +932,13 @@ pub fn render(
             let mut out = Map::new();
             out.insert("event".into(), i.event.as_str().into());
             out.insert("scope".into(), scope(&i.scope));
+            out.insert("currency".into(), i.currency.as_str().into());
             out.insert("qty".into(), r.qty(&i.scope.asset, &i.qty).into());
             out.insert("kind".into(), i.kind.as_str().into());
             if let Some(at) = &i.accrued_at {
                 out.insert("accrued_at".into(), at.as_str().into());
             }
-            r.money(&mut out, "value", i.value.as_ref());
+            r.money(&mut out, &i.currency, "value", i.value.as_ref());
             let flags: Vec<&str> = [(i.value.is_none(), "incomplete"), (i.override_valued, "override_valued")]
                 .into_iter()
                 .filter_map(|(set, name)| set.then_some(name))
@@ -890,9 +952,10 @@ pub fn render(
             let mut out = Map::new();
             out.insert("event".into(), e.event.as_str().into());
             out.insert("scope".into(), scope(&e.scope));
+            out.insert("currency".into(), e.currency.as_str().into());
             out.insert("qty".into(), r.qty(&e.scope.asset, &e.qty).into());
             out.insert("kind".into(), e.kind.as_str().into());
-            r.money(&mut out, "cost", e.cost.as_ref());
+            r.money(&mut out, &e.currency, "cost", e.cost.as_ref());
             if e.cost.is_none() {
                 out.insert("flags".into(), json!(["incomplete"]));
             }
@@ -902,20 +965,21 @@ pub fn render(
             let mut out = Map::new();
             holding(&mut out, &o.holding);
             out.insert("scope".into(), scope(&o.scope));
+            out.insert("currency".into(), o.currency.as_str().into());
             out.insert("qty".into(), r.qty(&o.scope.asset, &o.qty).into());
-            r.money(&mut out, "cost", o.cost.as_ref());
+            r.money(&mut out, &o.currency, "cost", o.cost.as_ref());
             if let Some(at) = &o.acquired_at {
                 out.insert("acquired_at".into(), at.as_str().into());
             }
             Value::Object(out)
         }).collect::<Vec<_>>(),
         "diagnostics": result.diagnostics.iter().map(|d| diagnostic(&r, d)).collect::<Vec<_>>(),
+        "filing": result.filing.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
     })
 }
 
 struct Renderer<'a> {
     assets: &'a BTreeMap<AssetId, u32>,
-    money_scale: u32,
 }
 
 impl Renderer<'_> {
@@ -924,10 +988,17 @@ impl Renderer<'_> {
     }
 
     /// Writes `name` (rounded) and, when it differs, `name_exact`. Nothing when unknown.
-    fn money(&self, out: &mut Map<String, Value>, name: &str, money: Option<&Money>) {
+    fn money(
+        &self,
+        out: &mut Map<String, Value>,
+        currency: &AssetId,
+        name: &str,
+        money: Option<&Money>,
+    ) {
         let Some(m) = money else { return };
-        out.insert(name.into(), units(&m.rounded, self.money_scale).into());
-        let rounded = core::BigRational::new(m.rounded.clone(), core::pow10(self.money_scale));
+        let scale = self.assets[currency];
+        out.insert(name.into(), units(&m.rounded, scale).into());
+        let rounded = core::BigRational::new(m.rounded.clone(), core::pow10(scale));
         if m.exact != rounded {
             out.insert(format!("{name}_exact"), exact(m).into());
         }
@@ -993,6 +1064,18 @@ fn holding(out: &mut Map<String, Value>, h: &Holding) {
     match h {
         Holding::Node(id) => out.insert("node".into(), node(id)),
         Holding::Pool(state) => out.insert("pool".into(), state.as_str().into()),
+        // What's on its way to `into`, of one origin: `{"into": "t2", "origin": "f1"}`.
+        Holding::Transit { into, origin } => {
+            let mut transit = match node(&NodeId {
+                origin: origin.clone(),
+                event: None,
+            }) {
+                Value::Object(o) => o,
+                _ => unreachable!("a node is an object"),
+            };
+            transit.insert("into".into(), into.as_str().into());
+            out.insert("transit".into(), Value::Object(transit))
+        }
     };
 }
 
@@ -1026,6 +1109,7 @@ pub fn checkpoint_to_json(c: &core::Checkpoint) -> Value {
     let mut out = Map::new();
     out.insert("engine".into(), c.engine.clone().into());
     out.insert("book".into(), book);
+    out.insert("currency".into(), c.currency.as_str().into());
     if let Some(cut) = &c.cut {
         out.insert("cut".into(), cut.as_str().into());
     }
@@ -1114,6 +1198,7 @@ pub fn checkpoint_from_json(v: &Value) -> Result<core::Checkpoint, String> {
         reporting_currency: AssetId::new(text(book, "reporting_currency")?)?,
         regime: text(book, "regime")?.to_owned(),
     };
+    let currency = AssetId::new(text(v, "currency")?)?;
     let lots = list(v, "lots")?
         .iter()
         .map(|l| {
@@ -1204,6 +1289,7 @@ pub fn checkpoint_from_json(v: &Value) -> Result<core::Checkpoint, String> {
     Ok(core::Checkpoint {
         engine: text(v, "engine")?.to_owned(),
         book,
+        currency,
         cut: v
             .get("cut")
             .map(|c| Timestamp::parse(c.as_str().ok_or("cut isn't a string")?))

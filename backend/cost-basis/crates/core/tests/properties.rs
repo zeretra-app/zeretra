@@ -1332,6 +1332,7 @@ fn in_pieces_with(
         expenses,
         open: last.open,
         diagnostics,
+        filing: last.filing,
         checkpoint: last.checkpoint,
     }
 }
@@ -1344,8 +1345,367 @@ fn cuts(ops: &[Op], picks: &[prop::sample::Index]) -> Vec<Timestamp> {
     cuts
 }
 
+/// A one-second fiscal period from `start`, named `name`.
+fn second(name: &str, start: Timestamp, end: Timestamp) -> Fact {
+    Fact {
+        id: id(name.into()),
+        occurred_at: at(0),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::PeriodDefinition {
+            start,
+            end,
+            kind: PeriodKind::Fiscal,
+        },
+    }
+}
+
+fn switch_to(name: &str, to: AssetId, from_period: &str, written: Timestamp) -> Fact {
+    Fact {
+        id: id(name.into()),
+        occurred_at: written,
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::ReportingCurrency {
+            currency: to,
+            from_period: id(from_period.into()),
+        },
+    }
+}
+
+/// One whole unit of `old` in `new` for the switch `event`: `INVERTIBLE[pick]`, observed either
+/// way round. Returns the observation and the rate.
+fn rate(
+    name: &str,
+    old: &AssetId,
+    new: &AssetId,
+    pick: usize,
+    inverted: bool,
+    event: &FactId,
+) -> (Fact, BigRational) {
+    let (c, inverse) = INVERTIBLE[pick % INVERTIBLE.len()];
+    let rate = BigRational::new(c.into(), 100.into());
+    let fact = if inverted {
+        let inverse = Decimal::parse(inverse).unwrap();
+        observation(
+            name,
+            new.clone(),
+            old.clone(),
+            inverse,
+            Observer::Oracle,
+            Some(event),
+            at(0),
+        )
+    } else {
+        observation(
+            name,
+            old.clone(),
+            new.clone(),
+            cents(c),
+            Observer::Oracle,
+            Some(event),
+            at(0),
+        )
+    };
+    (fact, rate)
+}
+
+/// Reporting-currency switches, each from its own one-second fiscal period at a chosen start
+/// (one per start), to USD, XYZ or ABC, written at a random second, with a rate observed for it
+/// from each other asset (whichever is in force then), or none.
+fn switches(ops: usize) -> impl Strategy<Value = Vec<Fact>> {
+    let span = ops * 10 + 10;
+    let one = (
+        0..span,
+        0..span,
+        0usize..3,
+        prop::option::of((0usize..12, any::<bool>())),
+    );
+    prop::collection::vec(one, 0..4).prop_map(move |picked| {
+        let assets = [usd(), xyz(), abc()];
+        let mut out = Vec::new();
+        let mut starts = BTreeSet::new();
+        for (n, (start, written, to, priced)) in picked.into_iter().enumerate() {
+            if !starts.insert(start) {
+                continue;
+            }
+            let period = format!("pc{start}");
+            out.push(second(&period, at(start), at(start + 1)));
+            let name = format!("c{n}");
+            out.push(switch_to(&name, assets[to].clone(), &period, at(written)));
+            if let Some((pick, inverted)) = priced {
+                for (k, old) in assets.iter().enumerate().filter(|(k, _)| *k != to) {
+                    let (obs, _) = rate(
+                        &format!("o{n}.{k}"),
+                        old,
+                        &assets[to],
+                        pick,
+                        inverted,
+                        &id(name.clone()),
+                    );
+                    out.push(obs);
+                }
+            }
+        }
+        out
+    })
+}
+
+/// Filing elections, for this book's regime or another, of fiscal periods at chosen starts (one
+/// election per period), written at a random second. Returns them with the periods this book
+/// files, by start.
+fn filings(ops: usize) -> impl Strategy<Value = (Vec<Fact>, Vec<FactId>)> {
+    let span = ops * 10 + 10;
+    prop::collection::vec((0..span, 0..span, any::<bool>()), 0..5).prop_map(move |picked| {
+        let mut out = Vec::new();
+        let mut filed = BTreeMap::new();
+        for (n, (start, written, neutral)) in picked.into_iter().enumerate() {
+            if filed.contains_key(&start) {
+                continue;
+            }
+            let period = format!("pf{start}");
+            out.push(second(&period, at(start), at(start + 1)));
+            out.push(Fact {
+                id: id(format!("g{n}")),
+                occurred_at: at(written),
+                source: "test".into(),
+                source_sequence: None,
+                body: Body::FilingElection {
+                    regime: if neutral { "neutral" } else { "other@1" }.into(),
+                    period: id(period.clone()),
+                },
+            });
+            filed.insert(start, neutral.then(|| id(period)));
+        }
+        (out, filed.into_values().flatten().collect())
+    })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// A switch converts exactly (§10.1): up to it, nothing changes; at it, every open cost
+    /// outside the new currency is multiplied by the rate (in a blocked scope, nothing is), and
+    /// the new currency's holdings, in a scope or on their way to one, are realized in the old
+    /// currency at their quantity over the rate against what they cost, keeping every origin's
+    /// quantity and reopening at their quantity.
+    #[test]
+    fn a_switch_converts_exactly(
+        ops in history(None, true, true),
+        method in method(),
+        when in any::<prop::sample::Index>(),
+        to_xyz in any::<bool>(),
+        pick in 0usize..12,
+        inverted in any::<bool>(),
+        mid_transfer in any::<bool>(),
+    ) {
+        let to = if to_xyz { xyz() } else { abc() };
+        // Half the time, inside a linked transfer: between its out and a later in.
+        let moving: Vec<usize> = ops
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| matches!(op, Op::Move { delay, .. } if *delay > 0))
+            .map(|(i, _)| i * 10)
+            .collect();
+        let instant = if mid_transfer && !moving.is_empty() {
+            half_after(moving[when.index(moving.len())])
+        } else {
+            half_after(when.index(ops.len() * 10 + 10))
+        };
+        let (obs, r) = rate("o", &usd(), &to, pick, inverted, &id("c".into()));
+        let compute_at = |switching: bool| {
+            let mut all = facts(&ops);
+            all.push(second("p", instant.clone(), half_after(ops.len() * 10 + 20)));
+            if switching {
+                all.push(switch_to("c", to.clone(), "p", at(0)));
+                all.push(obs.clone());
+            }
+            let mut req = request(method, all);
+            req.as_of = Some(instant.clone());
+            compute(&req).expect("valid")
+        };
+        let (before, after) = (compute_at(false), compute_at(true));
+        let at_switch: Vec<_> = after.realizations[before.realizations.len()..].to_vec();
+        prop_assert_eq!(&after.realizations[..before.realizations.len()], &before.realizations[..]);
+        prop_assert_eq!(&after.diagnostics, &before.diagnostics);
+        prop_assert!(at_switch.iter().all(|x| x.event == id("c".into()) && x.currency == usd()));
+        prop_assert_eq!(after.checkpoint.currency.clone(), to.clone());
+
+        let (qty_before, cost_before) = holdings(&before.checkpoint);
+        let (qty_after, cost_after) = holdings(&after.checkpoint);
+        prop_assert_eq!(&qty_after, &qty_before);
+        let blocked: BTreeSet<&Scope> = before.checkpoint.blocked.iter().collect();
+        let held: BTreeMap<&Scope, BigInt> = qty_before.iter().fold(BTreeMap::new(), |mut m, ((s, _), q)| {
+            *m.entry(s).or_insert_with(|| BigInt::from(0)) += q;
+            m
+        });
+        for (scope, cost) in &cost_before {
+            let converted = if blocked.contains(scope) {
+                cost.clone()
+            } else if scope.asset == to {
+                Some(BigRational::from_integer(held[scope].clone()))
+            } else {
+                cost.as_ref().map(|c| c * &r)
+            };
+            prop_assert_eq!(cost_after.get(scope), Some(&converted), "{:?}", scope);
+        }
+        // What's on its way: costs converted, or the new currency's at its quantity.
+        let arriving: BTreeMap<FactId, AssetId> = facts(&ops)
+            .into_iter()
+            .filter_map(|f| match f.body {
+                Body::TransferIn(t) => Some((f.id, t.asset)),
+                _ => None,
+            })
+            .collect();
+        prop_assert_eq!(before.checkpoint.transit.len(), after.checkpoint.transit.len());
+        let mut realized_transit = Vec::new();
+        for (b, a) in before.checkpoint.transit.iter().zip(&after.checkpoint.transit) {
+            prop_assert_eq!(&b.into, &a.into);
+            let (Some(bg), Some(ag)) = (&b.groups, &a.groups) else {
+                prop_assert_eq!(&b.groups, &a.groups);
+                continue;
+            };
+            let new = arriving[&b.into] == to;
+            for (bp, ap) in bg.iter().zip(ag) {
+                prop_assert_eq!(&bp.qty, &ap.qty);
+                let expected = if new {
+                    Some(BigRational::from_integer(bp.qty.clone()))
+                } else {
+                    bp.cost.as_ref().map(|c| c * &r)
+                };
+                prop_assert_eq!(&ap.cost, &expected);
+            }
+            if new && !bg.is_empty() {
+                realized_transit.push(bg.clone());
+            }
+        }
+        // One realization per scope of the new currency held, then one per transit of it.
+        let scopes: Vec<&Scope> = held
+            .iter()
+            .filter(|(s, q)| s.asset == to && !blocked.contains(*s) && **q != BigInt::from(0))
+            .map(|(s, _)| *s)
+            .collect();
+        prop_assert_eq!(at_switch.len(), scopes.len() + realized_transit.len());
+        for (x, scope) in at_switch.iter().zip(&scopes) {
+            prop_assert_eq!(&x.scope, *scope);
+            prop_assert_eq!(&x.qty, &held[*scope]);
+            prop_assert_eq!(x.basis.as_ref().map(|b| b.exact.clone()), cost_before[*scope].clone());
+        }
+        for (x, groups) in at_switch[scopes.len()..].iter().zip(&realized_transit) {
+            let qty: BigInt = groups.iter().map(|g| &g.qty).sum();
+            prop_assert_eq!(&x.qty, &qty);
+            let cost = groups.iter().try_fold(BigRational::from_integer(0.into()), |acc, g| Some(acc + g.cost.as_ref()?));
+            prop_assert_eq!(x.basis.as_ref().map(|b| b.exact.clone()), cost);
+        }
+        for x in &at_switch {
+            let worth = BigRational::from_integer(x.qty.clone()) / &r;
+            prop_assert_eq!(x.proceeds.as_ref().map(|p| p.exact.clone()), Some(worth));
+        }
+    }
+
+    /// After a switch, the new currency is the reporting currency (§6): every realization of it
+    /// (other than at the switch) has proceeds exactly its basis, and every entry is in the
+    /// currency in force at its event.
+    #[test]
+    fn after_a_switch_its_currency_gains_nothing(
+        ops in history(None, true, true),
+        method in method(),
+        when in any::<prop::sample::Index>(),
+        pick in 0usize..12,
+    ) {
+        let instant = half_after(when.index(ops.len() * 10 + 10));
+        let (obs, _) = rate("o", &usd(), &xyz(), pick, false, &id("c".into()));
+        let mut all = facts(&ops);
+        all.push(second("p", instant.clone(), half_after(ops.len() * 10 + 20)));
+        all.push(switch_to("c", xyz(), "p", at(0)));
+        all.push(obs);
+        let result = run(method, all.clone());
+        let when_of: BTreeMap<FactId, Timestamp> =
+            all.iter().map(|f| (f.id.clone(), f.occurred_at.clone())).collect();
+        let mut switched = false;
+        for x in &result.realizations {
+            if x.event == id("c".into()) {
+                switched = true;
+                prop_assert_eq!(&x.currency, &usd());
+                continue;
+            }
+            // A linked transfer in may be folded later than it occurred, never earlier.
+            let after = switched || when_of[&x.event] > instant;
+            prop_assert_eq!(&x.currency, if after { &xyz() } else { &usd() }, "{:?}", x.event);
+            if after && x.scope.asset == xyz() {
+                prop_assert_eq!(x.proceeds.as_ref().map(|p| &p.exact), x.basis.as_ref().map(|b| &b.exact));
+                prop_assert_eq!(&x.gain, &Some(BigInt::from(0)));
+            }
+        }
+        for o in &result.open {
+            prop_assert_eq!(&o.currency, &xyz());
+            if o.scope.asset == xyz() {
+                prop_assert_eq!(o.cost.as_ref().map(|c| c.exact.clone()), Some(BigRational::from_integer(o.qty.clone())));
+            }
+        }
+    }
+
+    /// Electing the reporting currency in force changes no output, priced or not.
+    #[test]
+    fn electing_the_currency_in_force_changes_nothing(
+        ops in history(None, true, true),
+        method in method(),
+        when in any::<prop::sample::Index>(),
+        priced in any::<bool>(),
+    ) {
+        let start = when.index(ops.len() * 10 + 10);
+        let mut all = facts(&ops);
+        all.push(second("p", at(start), at(start + 1)));
+        all.push(switch_to("c", usd(), "p", at(0)));
+        if priced {
+            all.push(rate("o", &xyz(), &usd(), 3, false, &id("c".into())).0);
+        }
+        let with = run(method, all);
+        let without = run(method, facts(&ops));
+        prop_assert_eq!(
+            (with.realizations, with.income, with.expenses, with.open, with.diagnostics),
+            (without.realizations, without.income, without.expenses, without.open, without.diagnostics)
+        );
+    }
+
+    /// Resuming equals computing from zero with reporting-currency switches, priced or not,
+    /// written on either side of a cut: the checkpoint carries the currency in force.
+    #[test]
+    fn resume_equals_full_with_switches(
+        (ops, switches) in history(None, true, true)
+            .prop_flat_map(|ops| { let n = ops.len(); (Just(ops), switches(n)) }),
+        method in method(),
+        picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let mut all = facts(&ops);
+        all.extend(switches);
+        let full = run(method, all.clone());
+        prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &picks), minimal), full);
+    }
+
+    /// Filing elections change no number (§10.2): realizations, income, expenses, open holdings
+    /// and diagnostics are those without them, and the result lists exactly the periods this
+    /// book's regime is elected for, by start; resuming gives the same list.
+    #[test]
+    fn filing_elections_change_nothing(
+        (ops, (filings, filed)) in history(None, true, true)
+            .prop_flat_map(|ops| { let n = ops.len(); (Just(ops), filings(n)) }),
+        method in method(),
+        picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let mut all = facts(&ops);
+        all.extend(filings);
+        let with = run(method, all.clone());
+        let without = run(method, facts(&ops));
+        prop_assert_eq!(&with.filing, &filed);
+        prop_assert_eq!(
+            (&with.realizations, &with.income, &with.expenses, &with.open, &with.diagnostics),
+            (&without.realizations, &without.income, &without.expenses, &without.open, &without.diagnostics)
+        );
+        prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &picks), minimal), with);
+    }
 
     #[test]
     fn input_order_doesnt_matter(
@@ -2489,4 +2849,115 @@ fn closes_that_cant_be_judged_are_refused() {
             .collect::<Vec<_>>(),
         [DiagnosticKind::InvalidClose]
     );
+}
+
+/// A reporting currency and a filing election take effect from a fiscal period (§10): naming a
+/// custom period or no period, a currency without a scale, two switches at one instant or two
+/// filing elections for one period make the input refused. One naming a withdrawn period is
+/// inert, with `invalid_election`.
+#[test]
+fn elections_that_cant_take_effect_are_refused() {
+    let period = |name: &str, start: usize, kind| Fact {
+        id: id(name.into()),
+        occurred_at: at(0),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::PeriodDefinition {
+            start: at(start),
+            end: at(start + 10),
+            kind,
+        },
+    };
+    let filing = |name: &str, regime: &str, period: &str| Fact {
+        id: id(name.into()),
+        occurred_at: at(0),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::FilingElection {
+            regime: regime.into(),
+            period: id(period.into()),
+        },
+    };
+    let refused = |facts: Vec<Fact>| match compute(&request(Method::Fifo, facts)) {
+        Ok(_) => panic!("accepted"),
+        Err(errors) => errors.into_iter().map(|e| e.message).collect::<Vec<_>>(),
+    };
+    let fiscal = period("p", 0, PeriodKind::Fiscal);
+    let custom = period("q", 0, PeriodKind::Custom);
+    assert!(
+        compute(&request(
+            Method::Fifo,
+            vec![fiscal.clone(), switch_to("c", xyz(), "p", at(0))]
+        ))
+        .is_ok()
+    );
+    assert_eq!(
+        refused(vec![custom.clone(), switch_to("c", xyz(), "q", at(0))]),
+        ["an election must name a fiscal period"]
+    );
+    assert_eq!(
+        refused(vec![switch_to("c", xyz(), "p", at(0))]),
+        ["p isn't a period"]
+    );
+    let eur = AssetId::new("EUR").unwrap();
+    assert_eq!(
+        refused(vec![fiscal.clone(), switch_to("c", eur, "p", at(0))]),
+        ["unknown asset EUR"]
+    );
+    // Two at one instant, even from two periods (one fiscal period starting there and one
+    // overlapping it are both fiscal): the currency would be nobody's choice.
+    let same_start = period("p2", 0, PeriodKind::Fiscal);
+    assert_eq!(
+        refused(vec![
+            fiscal.clone(),
+            same_start,
+            switch_to("c", xyz(), "p", at(0)),
+            switch_to("d", abc(), "p2", at(0)),
+        ]),
+        ["two reporting currencies take effect at one time"]
+    );
+    assert!(
+        compute(&request(
+            Method::Fifo,
+            vec![fiscal.clone(), filing("g", "neutral", "p")]
+        ))
+        .is_ok()
+    );
+    assert_eq!(
+        refused(vec![custom, filing("g", "neutral", "q")]),
+        ["an election must name a fiscal period"]
+    );
+    assert_eq!(
+        refused(vec![
+            fiscal.clone(),
+            filing("g", "neutral", "p"),
+            filing("h", "other@1", "p")
+        ]),
+        ["a period has two filing elections"]
+    );
+    // A withdrawn period: both elections inert, each with invalid_election at its own time.
+    let result = compute(&request(
+        Method::Fifo,
+        vec![
+            fiscal,
+            switch_to("c", xyz(), "p", at(5)),
+            filing("g", "neutral", "p"),
+            retract("r", &id("p".into()), at(1)),
+        ],
+    ))
+    .expect("valid");
+    let invalid: Vec<_> = result
+        .diagnostics
+        .iter()
+        .map(|d| (d.kind, d.at.as_str().to_owned()))
+        .collect();
+    assert_eq!(
+        invalid,
+        [
+            (DiagnosticKind::InvalidElection, "g".to_owned()),
+            (DiagnosticKind::InvalidElection, "c".to_owned())
+        ]
+    );
+    assert_eq!(result.checkpoint.currency, usd());
+    assert!(result.filing.is_empty());
 }

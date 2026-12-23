@@ -86,7 +86,12 @@ fn key<'a>(
     }
     match &fact.body {
         // An election naming a withdrawn period has no effect: it sits at its own time.
-        Body::MethodElection { from_period, .. } if facts.contains_key(from_period) => {
+        Body::MethodElection { from_period, .. }
+        | Body::ReportingCurrency { from_period, .. }
+        | Body::FilingElection {
+            period: from_period,
+            ..
+        } if facts.contains_key(from_period) => {
             let Body::PeriodDefinition { start, .. } = &facts[from_period].body else {
                 unreachable!("elections name periods: validated");
             };

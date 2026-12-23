@@ -141,6 +141,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "4",
         "proceeds": "100.00",
         "basis": "59.00",
@@ -177,6 +178,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "10.00",
         "kind": "interest",
         "value": "10.00"
@@ -187,6 +189,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "2",
         "kind": "staking",
         "value": "30.00"
@@ -197,6 +200,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "1",
         "kind": "airdrop",
         "accrued_at": "2026-01-01T00:00:00.000000Z",
@@ -211,6 +215,7 @@
           "account": "acct-1",
           "asset": "ABC"
         },
+        "currency": "USD",
         "qty": "5",
         "kind": "mining",
         "flags": [
@@ -223,6 +228,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "3",
         "kind": "fork",
         "value": "12.00"
@@ -238,6 +244,7 @@
           "account": "acct-1",
           "asset": "ABC"
         },
+        "currency": "USD",
         "qty": "5",
         "acquired_at": "2026-01-04T00:00:00.000000Z"
       },
@@ -249,6 +256,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "10.00",
         "cost": "10.00",
         "acquired_at": "2026-01-01T00:00:00.000000Z"
@@ -261,6 +269,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "100.00",
         "cost": "100.00",
         "acquired_at": "2026-01-06T00:00:00.000000Z"
@@ -274,6 +283,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "2",
         "cost": "8.00",
         "acquired_at": "2026-01-05T00:00:00.000000Z"

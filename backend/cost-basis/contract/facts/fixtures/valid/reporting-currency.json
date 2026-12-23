@@ -1,0 +1,8 @@
+{
+  "schema_version": "reporting_currency/1",
+  "id": "user:currency:fy2026",
+  "occurred_at": "2025-12-20T10:00:00.000000Z",
+  "source": "user",
+  "currency": "EUR",
+  "from_period": "user:period:fy2026"
+}

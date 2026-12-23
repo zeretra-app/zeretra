@@ -261,6 +261,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "1000.00",
         "proceeds": "1000.00",
         "basis": "1000.00",
@@ -281,6 +282,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "2",
         "proceeds": "210.00",
         "basis": "200.00",
@@ -301,6 +303,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "3",
         "proceeds": "120.00",
         "basis": "300.00",
@@ -325,6 +328,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "1",
         "proceeds": "99.00",
         "basis": "100.00",
@@ -346,6 +350,7 @@
           "account": "acct-1",
           "asset": "ABC"
         },
+        "currency": "USD",
         "qty": "3",
         "proceeds": "160.00",
         "basis": "157.50",
@@ -373,6 +378,7 @@
           "account": "acct-1",
           "asset": "ABC"
         },
+        "currency": "USD",
         "qty": "1",
         "cost": "52.50",
         "acquired_at": "2026-01-03T00:00:00.000000Z"
@@ -385,6 +391,7 @@
           "account": "acct-1",
           "asset": "ABC"
         },
+        "currency": "USD",
         "qty": "5",
         "cost": "120.00",
         "acquired_at": "2026-01-04T00:00:00.000000Z"
@@ -397,6 +404,7 @@
           "account": "acct-1",
           "asset": "ABC"
         },
+        "currency": "USD",
         "qty": "2",
         "cost": "99.00",
         "acquired_at": "2026-01-05T00:00:00.000000Z"
@@ -410,6 +418,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "4",
         "cost": "400.00",
         "acquired_at": "2026-01-02T00:00:00.000000Z"
@@ -422,6 +431,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "1",
         "cost": "160.00",
         "acquired_at": "2026-01-06T00:00:00.000000Z"

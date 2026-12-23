@@ -1,0 +1,7 @@
+{
+  "schema_version": "filing_election/1",
+  "id": "user:filing:fy2026",
+  "occurred_at": "2026-03-01T10:00:00.000000Z",
+  "source": "user",
+  "period": "user:period:fy2026"
+}

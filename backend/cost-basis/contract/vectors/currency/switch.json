@@ -1,0 +1,305 @@
+{
+  "description": "A EUR book switches to USD at February's start at 1 EUR = 1.2 USD, observed for the election: open costs convert at that rate, keeping their nodes; the USD lot is realized at the switch in EUR (its gain on holding USD) and reopened at its quantity; every entry names its currency.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "EUR",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "EUR",
+      "scale": 2
+    },
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "period_definition/1",
+      "id": "p1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-01-01T00:00:00.000000Z",
+      "end": "2026-02-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p2",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-02-01T00:00:00.000000Z",
+      "end": "2026-03-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "EUR",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "EUR",
+        "qty": "300.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "EUR",
+        "qty": "450.00"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "500.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "reporting_currency/1",
+      "id": "c1",
+      "occurred_at": "2026-01-20T00:00:00.000000Z",
+      "source": "user",
+      "currency": "USD",
+      "from_period": "p2"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-02-10T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "400.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f4",
+      "occurred_at": "2026-02-12T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "EUR",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "130.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "o1",
+      "occurred_at": "2026-01-20T00:00:00.000000Z",
+      "source": "oracle",
+      "asset": "EUR",
+      "quote": "USD",
+      "price": "1.2",
+      "observer": "oracle",
+      "for_event": "c1"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "EUR"
+        },
+        "currency": "EUR",
+        "qty": "300.00",
+        "proceeds": "300.00",
+        "basis": "300.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "300.00",
+            "cost": "300.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "EUR"
+        },
+        "currency": "EUR",
+        "qty": "450.00",
+        "proceeds": "450.00",
+        "basis": "450.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "450.00",
+            "cost": "450.00"
+          }
+        ]
+      },
+      {
+        "event": "c1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "EUR",
+        "qty": "500.00",
+        "proceeds": "416.67",
+        "proceeds_exact": "1250/3",
+        "basis": "450.00",
+        "gain": "-33.33",
+        "edges": [
+          {
+            "node": {
+              "origin": "f2"
+            },
+            "qty": "500.00",
+            "cost": "450.00"
+          }
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "10",
+        "proceeds": "400.00",
+        "basis": "360.00",
+        "gain": "40.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "10",
+            "cost": "360.00"
+          }
+        ]
+      },
+      {
+        "event": "f4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "EUR"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "proceeds": "130.00",
+        "basis": "120.00",
+        "gain": "10.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f2"
+            },
+            "qty": "100.00",
+            "cost": "120.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "EUR"
+        },
+        "currency": "USD",
+        "qty": "150.00",
+        "cost": "180.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2",
+          "event": "c1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "500.00",
+        "cost": "500.00",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "400.00",
+        "cost": "400.00",
+        "acquired_at": "2026-02-10T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "130.00",
+        "cost": "130.00",
+        "acquired_at": "2026-02-12T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": []
+  }
+}

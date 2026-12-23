@@ -52,6 +52,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "100.00",
         "cost": "100.00",
         "acquired_at": "2026-01-01T01:00:00.000000Z"

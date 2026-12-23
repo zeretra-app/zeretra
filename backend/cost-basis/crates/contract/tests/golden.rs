@@ -77,12 +77,11 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         .map(parse_fact)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    let reporting_currency =
-        AssetId::new(case.book.reporting_currency.clone()).expect("an asset ID");
     let request = ComputeRequest {
         book: Book {
             method: method(&case.book.method).ok_or("unknown method")?,
-            reporting_currency: reporting_currency.clone(),
+            reporting_currency: AssetId::new(case.book.reporting_currency.clone())
+                .expect("an asset ID"),
             regime: case.book.regime.clone(),
         },
         assets: assets.clone(),
@@ -92,19 +91,27 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         recorded_at: recorded_at(case)?,
     };
     let result = compute(&request).map_err(|e| format!("input refused: {e:?}"))?;
-    let actual = render(&result, &assets, &reporting_currency);
+    let actual = render(&result, &assets);
     let expected = json!({
         "realizations": case.expected.realizations,
         "income": case.expected.income,
         "expenses": case.expected.expenses,
         "open": case.expected.open,
         "diagnostics": case.expected.diagnostics,
+        "filing": case.expected.filing,
     });
     if actual == expected {
         return Ok(());
     }
     let mut diff = String::new();
-    for key in ["realizations", "income", "expenses", "open", "diagnostics"] {
+    for key in [
+        "realizations",
+        "income",
+        "expenses",
+        "open",
+        "diagnostics",
+        "filing",
+    ] {
         if actual[key] != expected[key] {
             diff += &format!(
                 "{key}:\n  expected {}\n  actual   {}\n",
@@ -188,6 +195,7 @@ fn every_vector_resumes_at_every_cut() {
                 || expenses != full.expenses
                 || diagnostics != full.diagnostics
                 || rest.open != full.open
+                || rest.filing != full.filing
                 || rest.checkpoint != full.checkpoint
             {
                 failures.push(format!(

@@ -23,8 +23,7 @@ pub enum Method {
     SpecId,
 }
 
-/// A book (§10). This slice has one method for every scope and the neutral regime only; method
-/// elections arrive with their fact kind.
+/// A book (§10): the method and reporting currency before any election, and the regime.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Book {
     pub method: Method,
@@ -84,13 +83,19 @@ pub struct NodeId {
 pub enum Holding {
     Node(NodeId),
     Pool(FactId),
+    /// Quantity of `origin` on its way to the transfer in `into` (§10.1: realized when the
+    /// reporting currency changes to its asset).
+    Transit {
+        into: FactId,
+        origin: Origin,
+    },
 }
 
-/// An exact value with its rounding to the reporting currency's minor unit (§16).
+/// An exact value with its rounding to its currency's minor unit (§16).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Money {
     pub exact: BigRational,
-    /// Minor units of the reporting currency.
+    /// Minor units of the currency.
     pub rounded: BigInt,
 }
 
@@ -109,6 +114,8 @@ pub struct Edge {
 pub struct Realization {
     pub event: FactId,
     pub scope: Scope,
+    /// The reporting currency its money is in: the one in force at its event (§10.1).
+    pub currency: AssetId,
     pub qty: BigInt,
     pub proceeds: Option<Money>,
     pub basis: Option<Money>,
@@ -126,6 +133,8 @@ pub struct Realization {
 pub struct Income {
     pub event: FactId,
     pub scope: Scope,
+    /// The reporting currency its value is in.
+    pub currency: AssetId,
     pub qty: BigInt,
     pub kind: IncomeKind,
     pub accrued_at: Option<Timestamp>,
@@ -140,6 +149,8 @@ pub struct Income {
 pub struct Expense {
     pub event: FactId,
     pub scope: Scope,
+    /// The reporting currency its cost is in.
+    pub currency: AssetId,
     pub qty: BigInt,
     pub kind: ExpenseKind,
     /// `None` when unknown.
@@ -151,6 +162,8 @@ pub struct Expense {
 pub struct Open {
     pub holding: Holding,
     pub scope: Scope,
+    /// The reporting currency its cost is in: the one in force at the end.
+    pub currency: AssetId,
     pub qty: BigInt,
     pub cost: Option<Money>,
     /// Absent for AVG pools.
@@ -193,7 +206,7 @@ pub enum DiagnosticKind {
     ConflictingSelections,
     /// A fiscal period overlapping an earlier one (§13). Raised at the later one.
     OverlappingPeriods,
-    /// An election naming a withdrawn period (§8.3). It has no effect.
+    /// An election naming a withdrawn period (§8.3, §10). It has no effect.
     InvalidElection,
     /// A basis declaration naming something other than an intake of unknown basis, or giving a
     /// date it can't (§9). It isn't used.
@@ -286,6 +299,9 @@ pub struct ComputeResult {
     pub open: Vec<Open>,
     /// Only those raised in this computation.
     pub diagnostics: Vec<Diagnostic>,
+    /// The fiscal periods this book is elected to file (§10.2), by period start: from every
+    /// filing election folded, in this or an earlier computation.
+    pub filing: Vec<FactId>,
     /// The state at the end, cut at the last fact folded (in this or an earlier computation), so
     /// the same facts give the same checkpoint however they were split.
     pub checkpoint: Checkpoint,

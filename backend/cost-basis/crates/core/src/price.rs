@@ -37,13 +37,17 @@ pub(crate) enum Priced {
     Conflicting(Vec<FactId>),
 }
 
-/// The kinds an observation may price: an exchange's value, an income's fair value, or the basis
+/// The kinds an observation may price: an exchange's value, an income's fair value, the basis
 /// of an intake given in another currency (an opening balance's, or a transfer in's declared
-/// cost).
+/// cost), or the rate a reporting currency changes at (§10.1).
 fn priceable(fact: &Fact) -> bool {
     matches!(
         fact.body,
-        Body::Exchange(_) | Body::Income { .. } | Body::OpeningBalance { .. } | Body::TransferIn(_)
+        Body::Exchange(_)
+            | Body::Income { .. }
+            | Body::OpeningBalance { .. }
+            | Body::TransferIn(_)
+            | Body::ReportingCurrency { .. }
     )
 }
 

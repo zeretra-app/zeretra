@@ -92,13 +92,10 @@ impl<'a> Reviewer<'a, '_> {
                     None => None,
                 };
             }
-            Body::MethodElection { from_period, .. } => {
-                // It takes effect at its period's start (§8.3).
-                return Some(match self.facts.get(from_period).map(|p| &p.body) {
-                    Some(Body::PeriodDefinition { start, .. }) => start.clone(),
-                    _ => fact.occurred_at.clone(),
-                });
-            }
+            // An election takes effect at its period's start (§8.3, §10).
+            Body::MethodElection { .. }
+            | Body::ReportingCurrency { .. }
+            | Body::FilingElection { .. } => return Some(self.effective(id)),
             Body::TransferLink { out, into } => vec![out, into],
             Body::LotSelect { spend, .. } => vec![spend],
             Body::BasisDeclaration { intake, .. } => vec![intake],
@@ -126,12 +123,28 @@ impl<'a> Reviewer<'a, '_> {
         reach
     }
 
-    /// Where a named fact is folded: where it's carried to, or at its own time.
+    /// Where a named fact is folded: where it's carried to, or at its own time (an election: its
+    /// period's start).
     fn fold_point(&mut self, id: &'a FactId) -> Option<Timestamp> {
         match self.status(id) {
             Status::Carried(at) => Some(at),
             Status::LeftOut => None,
-            Status::OnTime | Status::Held => Some(self.facts[id].occurred_at.clone()),
+            Status::OnTime | Status::Held => Some(self.effective(id)),
+        }
+    }
+
+    /// A fact's own time in the fold: an election's is its period's start.
+    fn effective(&self, id: &FactId) -> Timestamp {
+        let fact = self.facts[id];
+        let period = match &fact.body {
+            Body::MethodElection { from_period, .. }
+            | Body::ReportingCurrency { from_period, .. } => from_period,
+            Body::FilingElection { period, .. } => period,
+            _ => return fact.occurred_at.clone(),
+        };
+        match self.facts.get(period).map(|p| &p.body) {
+            Some(Body::PeriodDefinition { start, .. }) => start.clone(),
+            _ => fact.occurred_at.clone(),
         }
     }
 

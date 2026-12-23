@@ -1,0 +1,294 @@
+{
+  "description": "EUR to JPY (scale 0) at a user's price, with JPY and EUR in transit between accounts: the JPY transit is realized at the switch in EUR, with an edge for what's on its way, and arrives at its quantity; EUR costs, held or on their way, convert to exact JPY fractions, rounded to whole yen; electing the currency in force changes nothing.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "EUR",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "EUR",
+      "scale": 2
+    },
+    {
+      "id": "JPY",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "period_definition/1",
+      "id": "p1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-01-01T00:00:00.000000Z",
+      "end": "2026-02-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p2",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-02-01T00:00:00.000000Z",
+      "end": "2026-03-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "reporting_currency/1",
+      "id": "c0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "currency": "EUR",
+      "from_period": "p1"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "EUR",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "EUR",
+        "qty": "600.00"
+      },
+      "get": {
+        "asset": "JPY",
+        "qty": "100000"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "transfer_out/1",
+      "id": "t1",
+      "occurred_at": "2026-01-25T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "JPY",
+      "qty": "100000"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "t2",
+      "occurred_at": "2026-02-05T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "asset": "JPY",
+      "qty": "100000"
+    },
+    {
+      "schema_version": "transfer_link/1",
+      "id": "l1",
+      "occurred_at": "2026-01-25T00:00:00.000000Z",
+      "source": "manual",
+      "out": "t1",
+      "in": "t2"
+    },
+    {
+      "schema_version": "transfer_out/1",
+      "id": "t3",
+      "occurred_at": "2026-01-28T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "EUR",
+      "qty": "50.00"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "t4",
+      "occurred_at": "2026-02-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "asset": "EUR",
+      "qty": "50.00"
+    },
+    {
+      "schema_version": "transfer_link/1",
+      "id": "l2",
+      "occurred_at": "2026-01-28T00:00:00.000000Z",
+      "source": "manual",
+      "out": "t3",
+      "in": "t4"
+    },
+    {
+      "schema_version": "reporting_currency/1",
+      "id": "c1",
+      "occurred_at": "2026-01-20T00:00:00.000000Z",
+      "source": "user",
+      "currency": "JPY",
+      "from_period": "p2"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "o1",
+      "occurred_at": "2026-01-20T00:00:00.000000Z",
+      "source": "user",
+      "asset": "JPY",
+      "quote": "EUR",
+      "price": "0.0062",
+      "observer": "user",
+      "for_event": "c1"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-02-10T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "EUR",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "JPY",
+        "qty": "16500"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "EUR"
+        },
+        "currency": "EUR",
+        "qty": "600.00",
+        "proceeds": "600.00",
+        "basis": "600.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "600.00",
+            "cost": "600.00"
+          }
+        ]
+      },
+      {
+        "event": "c1",
+        "scope": {
+          "account": "acct-2",
+          "asset": "JPY"
+        },
+        "currency": "EUR",
+        "qty": "100000",
+        "proceeds": "620.00",
+        "basis": "600.00",
+        "gain": "20.00",
+        "edges": [
+          {
+            "transit": {
+              "origin": "f1",
+              "into": "t2"
+            },
+            "qty": "100000",
+            "cost": "600.00"
+          }
+        ],
+        "flags": [
+          "override_valued"
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "EUR"
+        },
+        "currency": "JPY",
+        "qty": "100.00",
+        "proceeds": "16500",
+        "basis": "16129",
+        "basis_exact": "500000/31",
+        "gain": "371",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "t3"
+            },
+            "qty": "100.00",
+            "cost": "16129",
+            "cost_exact": "500000/31"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "EUR"
+        },
+        "currency": "JPY",
+        "qty": "250.00",
+        "cost": "40323",
+        "cost_exact": "1250000/31",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "JPY"
+        },
+        "currency": "JPY",
+        "qty": "16500",
+        "cost": "16500",
+        "acquired_at": "2026-02-10T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f0",
+          "event": "t4"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "EUR"
+        },
+        "currency": "JPY",
+        "qty": "50.00",
+        "cost": "8065",
+        "cost_exact": "250000/31",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "t2"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "JPY"
+        },
+        "currency": "JPY",
+        "qty": "100000",
+        "cost": "100000",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": []
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:filing_election:1",
+  "title": "filing_election/1",
+  "description": "Which regime's book is the filing book for a fiscal period (docs/cost-basis-model.md §10.2). It changes no number in any book: a result lists the periods its book is elected to file. Naming something other than a fiscal period, or two for one period, make the input refused.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "filing_election/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When the election was made. It applies to its period, from the period's start.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "regime": {
+      "description": "The regime, written as a book names it (e.g. neutral). A regime the engine doesn't have is accepted: it's for another book.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "period": {
+      "description": "The ID of the fiscal period_definition filed with this book.",
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "regime",
+    "period"
+  ],
+  "additionalProperties": false
+}

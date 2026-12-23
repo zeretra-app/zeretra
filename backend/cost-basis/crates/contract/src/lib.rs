@@ -55,6 +55,9 @@ pub struct Expected {
     pub expenses: Vec<serde_json::Value>,
     pub open: Vec<serde_json::Value>,
     pub diagnostics: Vec<serde_json::Value>,
+    /// The periods the book files (absent: none).
+    #[serde(default)]
+    pub filing: Vec<serde_json::Value>,
 }
 
 /// Every JSON file under `dir`, sorted by path so runs are deterministic.

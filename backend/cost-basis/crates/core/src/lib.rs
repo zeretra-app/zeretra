@@ -10,6 +10,7 @@
 
 mod checkpoint;
 mod close;
+mod currency;
 mod declaration;
 mod fact;
 mod fee;
@@ -122,7 +123,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     let mut income = Vec::new();
     let mut expenses = Vec::new();
     let mut diagnostics = Vec::new();
-    for (fact, at) in ordered {
+    for &(fact, at) in &ordered {
         if start.as_ref().is_some_and(|s| at <= s) {
             continue; // folded before the checkpoint: here only as a reference
         }
@@ -151,15 +152,9 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         }
         let seq = next_seq;
         next_seq += 1;
-        if let Body::MethodElection {
-            account,
-            asset,
-            method,
-            from_period,
-        } = &fact.body
-        {
-            if !facts.contains_key(from_period) {
-                // Its period was withdrawn: the election has no effect (§8.3).
+        if let Some(period) = election_period(&fact.body) {
+            if !facts.contains_key(period) {
+                // Its period was withdrawn: the election has no effect (§8.3, §10).
                 diagnostics.push(Diagnostic {
                     kind: DiagnosticKind::InvalidElection,
                     severity: Severity::Error,
@@ -169,20 +164,45 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
                 });
                 continue;
             }
-            let target = plan::Target {
-                account: account.clone(),
-                asset: asset.clone(),
-            };
-            plan::elect(&mut state, &fact.id, target, *method);
+            match &fact.body {
+                Body::MethodElection {
+                    account,
+                    asset,
+                    method,
+                    ..
+                } => {
+                    let target = plan::Target {
+                        account: account.clone(),
+                        asset: asset.clone(),
+                    };
+                    plan::elect(&mut state, &fact.id, target, *method);
+                }
+                Body::ReportingCurrency { currency: to, .. } => {
+                    let rate = prices.price(&fact.id, &state.reporting_currency, to);
+                    let arriving = |into: &FactId| match &facts[into].body {
+                        Body::TransferIn(t) => Scope {
+                            account: t.account.clone(),
+                            asset: t.asset.clone(),
+                        },
+                        _ => unreachable!("transit is keyed by a transfer in"),
+                    };
+                    let switched = currency::switch(&mut state, &fact.id, to, rate, arriving);
+                    realizations.extend(switched.realizations);
+                    diagnostics.extend(switched.diagnostics);
+                }
+                // Read before the fold, into `filing`: it changes no number.
+                _ => {}
+            }
             continue;
         }
+        let currency = state.reporting_currency.clone();
         let mut plan = planner::plan(&state, &ctx, fact);
         let raised = std::mem::take(&mut plan.diagnostics);
         match plan::apply(&mut state, &fact.id, seq, plan) {
             Ok(done) => {
                 realizations.extend(done.realizations);
                 expenses.extend(done.expenses);
-                income.extend(done.income.map(|i| (fact.id.clone(), i)));
+                income.extend(done.income.map(|i| (fact.id.clone(), currency, i)));
                 diagnostics.extend(raised);
             }
             Err(why) => {
@@ -198,6 +218,22 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
             }
         }
     }
+    // The periods this book files (§10.2): every filing election for its regime folded by now,
+    // including those before a checkpoint's cut, which a resume always receives.
+    let filing = ordered
+        .iter()
+        .filter(|(fact, at)| {
+            !held.contains_key(&fact.id) && request.as_of.as_ref().is_none_or(|a| *at <= a)
+        })
+        .filter_map(|(fact, _)| match &fact.body {
+            Body::FilingElection { regime, period }
+                if regime == &request.book.regime && facts.contains_key(period) =>
+            {
+                Some(period.clone())
+            }
+            _ => None,
+        })
+        .collect();
     let checkpoint = checkpoint::snapshot(&state, &request.book, cut, next_seq);
     Ok(output::result(
         &state,
@@ -205,8 +241,21 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         income,
         expenses,
         diagnostics,
+        filing,
         checkpoint,
     ))
+}
+
+/// The period an election takes effect from: a method's or a reporting currency's, or the one a
+/// filing election files.
+fn election_period(body: &Body) -> Option<&FactId> {
+    match body {
+        Body::MethodElection { from_period, .. } | Body::ReportingCurrency { from_period, .. } => {
+            Some(from_period)
+        }
+        Body::FilingElection { period, .. } => Some(period),
+        _ => None,
+    }
 }
 
 /// What validation leaves for the fold.
@@ -220,8 +269,9 @@ struct Valid<'a> {
 
 /// Checks what the fold relies on: a known regime, unique fact IDs, retractions that resolve, and
 /// for every fact that counts: every asset known, every quantity representable in its asset's
-/// scale (§5), carry-over exchanges that change asset, elections and closes naming fiscal
-/// periods, and, once a period is closed, every fact's `recorded_at`.
+/// scale (§5), carry-over exchanges that change asset, elections (of a method, a reporting
+/// currency, a filing book) and closes naming fiscal periods, one of each per target and time,
+/// and, once a period is closed, every fact's `recorded_at`.
 /// Returns the facts that count, without the retractions: a withdrawn fact is never read again.
 fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
     let mut errors = Vec::new();
@@ -362,6 +412,8 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
                     check(asset, None);
                 }
             }
+            Body::ReportingCurrency { currency, .. } => check(currency, None),
+            Body::FilingElection { .. } => {}
             Body::OpeningBalance {
                 asset,
                 qty,
@@ -432,16 +484,13 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
         }
     }
     // An election takes effect at a fiscal period's start; two for one target at one instant
-    // would leave the method nobody's choice (§8.3).
+    // would leave the method (or currency) nobody's choice (§8.3, §10.1). A period has one
+    // filing book (§10.2).
     let mut elected = BTreeSet::new();
+    let mut switched = BTreeSet::new();
+    let mut filed = BTreeSet::new();
     for fact in all.values().filter(|f| counts(&f.id)) {
-        let Body::MethodElection {
-            account,
-            asset,
-            from_period,
-            ..
-        } = &fact.body
-        else {
+        let Some(from_period) = election_period(&fact.body) else {
             continue;
         };
         if all.contains_key(from_period) && !counts(from_period) {
@@ -453,11 +502,18 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
                 kind: PeriodKind::Fiscal,
                 ..
             }) => {
-                if !elected.insert((account, asset, start)) {
-                    error(
-                        Some(&fact.id),
-                        "two elections for one target take effect at one time".into(),
-                    );
+                let clash = match &fact.body {
+                    Body::MethodElection { account, asset, .. } => (!elected
+                        .insert((account, asset, start)))
+                    .then_some("two elections for one target take effect at one time"),
+                    Body::ReportingCurrency { .. } => (!switched.insert(start))
+                        .then_some("two reporting currencies take effect at one time"),
+                    _ => {
+                        (!filed.insert(from_period)).then_some("a period has two filing elections")
+                    }
+                };
+                if let Some(why) = clash {
+                    error(Some(&fact.id), why.into());
                 }
             }
             Some(Body::PeriodDefinition { .. }) => {

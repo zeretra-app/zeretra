@@ -113,6 +113,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "100.00",
         "proceeds": "100.00",
         "basis": "100.00",
@@ -133,6 +134,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "200.00",
         "proceeds": "200.00",
         "basis": "200.00",
@@ -154,6 +156,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "3",
         "proceeds": "0.00",
         "basis": "60.00",
@@ -178,6 +181,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "2",
         "kind": "interest",
         "cost": "40.00"
@@ -193,6 +197,7 @@
           "account": "acct-1",
           "asset": "USD"
         },
+        "currency": "USD",
         "qty": "100.00",
         "cost": "100.00",
         "acquired_at": "2026-01-01T00:00:00.000000Z"
@@ -205,6 +210,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "10",
         "cost": "100.00",
         "acquired_at": "2026-01-02T00:00:00.000000Z"
@@ -218,6 +224,7 @@
           "account": "acct-1",
           "asset": "XYZ"
         },
+        "currency": "USD",
         "qty": "5",
         "cost": "100.00",
         "acquired_at": "2026-01-03T00:00:00.000000Z"

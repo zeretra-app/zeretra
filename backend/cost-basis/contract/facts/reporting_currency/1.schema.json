@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:reporting_currency:1",
+  "title": "reporting_currency/1",
+  "description": "The book's reporting currency from the start of a fiscal period (docs/cost-basis-model.md §10.1), an election like the method. Every open cost is converted at one rate: a price_observation naming this election, of the old currency in the new or the other way round; without one, the converted costs are unknown (missing_price). The new currency's own holdings, whose cost must be their quantity, are realized at the switch in the old currency and reopened at their quantity. Electing the currency in force changes nothing. Naming something other than a fiscal period, or two taking effect at one time, make the input refused.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "reporting_currency/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When the election was made. It takes effect at its period's start, not here.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "currency": {
+      "description": "The reporting currency from the period's start on. It needs a scale, like every asset.",
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "from_period": {
+      "description": "A fiscal period_definition's fact ID; the election takes effect at its start.",
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "currency",
+    "from_period"
+  ],
+  "additionalProperties": false
+}

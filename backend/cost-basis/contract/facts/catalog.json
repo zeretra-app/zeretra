@@ -17,6 +17,8 @@
     "expense/1": { "schema": "expense/1.schema.json", "arrives": "0.1.0" },
     "slash/1": { "schema": "slash/1.schema.json", "arrives": "0.1.0" },
     "period_close/1": { "schema": "period_close/1.schema.json", "arrives": "0.1.0" },
-    "dismiss/1": { "schema": "dismiss/1.schema.json", "arrives": "0.1.0" }
+    "dismiss/1": { "schema": "dismiss/1.schema.json", "arrives": "0.1.0" },
+    "reporting_currency/1": { "schema": "reporting_currency/1.schema.json", "arrives": "0.1.0" },
+    "filing_election/1": { "schema": "filing_election/1.schema.json", "arrives": "0.1.0" }
   }
 }

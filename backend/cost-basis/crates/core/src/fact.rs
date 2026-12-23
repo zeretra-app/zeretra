@@ -324,6 +324,19 @@ pub enum Body {
         method: Method,
         from_period: FactId,
     },
+    /// The book's reporting currency from the start of the fiscal period `from_period`
+    /// (`reporting_currency/1`, §10.1). Open costs are converted at one rate, observed for this
+    /// election.
+    ReportingCurrency {
+        currency: AssetId,
+        from_period: FactId,
+    },
+    /// The book of `regime` is the filing book for the fiscal period `period`
+    /// (`filing_election/1`, §10.2). It changes no number.
+    FilingElection {
+        regime: String,
+        period: FactId,
+    },
     /// Withdraws `fact` from the books: it counts as if it had never been recorded, unless this
     /// retraction is itself withdrawn (`retract/1`, §3.4). `reason` is for people; the engine
     /// doesn't read it.
@@ -435,6 +448,8 @@ impl Fact {
             Body::LotSelect { .. } => "lot_select/1",
             Body::PeriodDefinition { .. } => "period_definition/1",
             Body::MethodElection { .. } => "method_election/1",
+            Body::ReportingCurrency { .. } => "reporting_currency/1",
+            Body::FilingElection { .. } => "filing_election/1",
             Body::Retract { .. } => "retract/1",
             Body::PeriodClose { .. } => "period_close/1",
             Body::Dismiss { .. } => "dismiss/1",

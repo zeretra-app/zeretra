@@ -17,6 +17,8 @@ pub struct Checkpoint {
     /// The engine version that made it; only that version resumes from it.
     pub engine: String,
     pub book: Book,
+    /// The reporting currency in force at the cut (§10.1): every cost in it is in this currency.
+    pub currency: crate::fact::AssetId,
     /// `None` when nothing has been folded.
     pub cut: Option<Timestamp>,
     /// The next fold position (it breaks FIFO ties between nodes).
@@ -147,6 +149,7 @@ pub(crate) fn snapshot(
     Checkpoint {
         engine: crate::ENGINE_VERSION.to_owned(),
         book: book.clone(),
+        currency: state.reporting_currency.clone(),
         cut,
         next_seq,
         lots,
@@ -203,6 +206,7 @@ pub(crate) fn restore(state: &mut State, checkpoint: &Checkpoint) {
         );
     }
     state.holdings = holdings;
+    state.reporting_currency = checkpoint.currency.clone();
     state.blocked = checkpoint.blocked.iter().cloned().collect::<BTreeSet<_>>();
     state.elections = checkpoint
         .elections
@@ -243,14 +247,15 @@ pub(crate) fn assets(checkpoint: &Checkpoint) -> BTreeSet<&crate::fact::AssetId>
     let mut assets: BTreeSet<_> = checkpoint.lots.iter().map(|l| &l.scope.asset).collect();
     assets.extend(checkpoint.pools.iter().map(|p| &p.scope.asset));
     assets.extend(checkpoint.blocked.iter().map(|s| &s.asset));
+    assets.insert(&checkpoint.currency);
     assets.extend(checkpoint.elections.iter().filter_map(|e| e.asset.as_ref()));
     assets
 }
 
 /// The facts a resume from a checkpoint cut at `cut` needs (the input contract, §14): every fact
-/// after the cut, every period definition and method election (a later fiscal period is checked
-/// against all earlier ones, and an election takes effect at its period's start, not when it was
-/// written), every link, selection, retraction, basis declaration, price observation or fee
+/// after the cut, every period definition, election and filing election (a later fiscal period
+/// is checked against all earlier ones, an election takes effect at its period's start, not when
+/// it was written, and a result lists every period its book files), every link, selection, retraction, basis declaration, price observation or fee
 /// naming one of those, and every fact those name, closed under both. A retraction counts whenever it was written; one naming only a fact folded
 /// before the cut has nothing left to change. The reference for what `ledger` sends; sending more
 /// is also correct.
@@ -284,6 +289,8 @@ pub fn facts_to_resume<'a>(
                     f.body,
                     Body::PeriodDefinition { .. }
                         | Body::MethodElection { .. }
+                        | Body::ReportingCurrency { .. }
+                        | Body::FilingElection { .. }
                         | Body::PeriodClose { .. }
                         | Body::Dismiss { .. }
                 )
