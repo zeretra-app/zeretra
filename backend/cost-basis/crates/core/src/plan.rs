@@ -202,6 +202,8 @@ pub(crate) struct Realize {
     pub scope: Scope,
     pub qty: BigInt,
     pub proceeds: Cost,
+    /// The event was valued by a user's price override (§9.2).
+    pub override_valued: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -237,6 +239,7 @@ pub(crate) struct RawRealization {
     pub proceeds: Cost,
     pub basis: Cost,
     pub edges: Vec<(Holding, BigInt, Cost)>,
+    pub override_valued: bool,
 }
 
 /// One spend with everything computed: what it consumes, at what cost per slice.
@@ -550,6 +553,7 @@ pub(crate) fn apply(
             },
             scope: r.scope,
             qty: r.qty,
+            override_valued: r.override_valued,
             basis,
             edges,
         })

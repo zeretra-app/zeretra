@@ -17,11 +17,12 @@ use crate::fact::{
     Amount, AssetId, Body, Exchange, ExchangeKind, Fact, FactId, Timestamp, Transfer,
 };
 use crate::model::{Diagnostic, DiagnosticKind, Method, NodeId, Origin, Scope, Severity};
-use crate::number::{apportion, to_units, units_value};
+use crate::number::{apportion, decimal_value, to_units, units_value};
 use crate::order::Links;
 use crate::plan::{
     Create, Holdings, Lot, Plan, Realize, Route, Slice, Source, Spend, State, Transit, TransitOut,
 };
+use crate::price::{Priced, Prices};
 use crate::selection::Selections;
 use num_bigint::BigInt;
 use num_rational::BigRational;
@@ -35,6 +36,7 @@ pub(crate) struct Ctx<'a> {
     pub selections: &'a Selections,
     pub periods: &'a crate::period::Periods,
     pub declarations: &'a Declarations,
+    pub prices: &'a Prices,
 }
 
 /// One consumed part of a pick, in the order the matcher chose.
@@ -58,6 +60,11 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
         }
         Body::LotSelect { .. } => {
             if let Some(problem) = ctx.selections.problems.get(&fact.id) {
+                plan.diagnostics.push(problem.clone());
+            }
+        }
+        Body::PriceObservation { .. } => {
+            if let Some(problem) = ctx.prices.problems.get(&fact.id) {
                 plan.diagnostics.push(problem.clone());
             }
         }
@@ -128,9 +135,10 @@ fn diagnostic(kind: DiagnosticKind, severity: Severity, fact: &Fact, scope: &Sco
 
 /// The cost of an intake the event itself may not price: `qty` of `scope` arriving with `own`
 /// basis, or the intake's declaration (§9). The reporting currency's cost is its quantity, and no
-/// basis is read for it. A basis is used only when it's in the reporting currency; in another
-/// currency it needs a price (`missing_price`). With no basis the cost is unknown
-/// (`unknown_basis`). Also returns a declared acquisition date, which holds in every book.
+/// basis is read for it. A basis in another currency is converted by a price observed for the
+/// intake (§9.2), and is unknown without one (`missing_price`). With no basis the cost is
+/// unknown (`unknown_basis`). Also returns a declared acquisition date, which holds in every
+/// book.
 fn intake_basis(
     state: &State,
     ctx: &Ctx<'_>,
@@ -149,12 +157,16 @@ fn intake_basis(
         Some(basis) if basis.asset == state.reporting_currency => {
             Some(reporting_value(state, &amount_units(state, basis)))
         }
-        Some(_) => {
-            let mut d = diagnostic(DiagnosticKind::MissingPrice, Severity::Error, fact, scope);
-            d.qty = Some(qty.clone());
-            plan.diagnostics.push(d);
-            None
-        }
+        Some(basis) => match ctx
+            .prices
+            .price(&fact.id, &basis.asset, &state.reporting_currency)
+        {
+            Priced::Known { value, .. } => Some(decimal_value(&basis.qty) * value),
+            unpriced => {
+                missing_price(unpriced, fact, scope, Some(qty), plan);
+                None
+            }
+        },
         None => {
             let mut d = diagnostic(DiagnosticKind::UnknownBasis, Severity::Error, fact, scope);
             d.qty = Some(qty.clone());
@@ -163,6 +175,30 @@ fn intake_basis(
         }
     };
     (cost, declared_at)
+}
+
+/// Raises what an unpriced value needs: the conflict, if observations disagree, and
+/// `missing_price` at the event.
+fn missing_price(
+    unpriced: Priced,
+    fact: &Fact,
+    scope: &Scope,
+    qty: Option<&BigInt>,
+    plan: &mut Plan,
+) {
+    if let Priced::Conflicting(ids) = unpriced {
+        plan.diagnostics
+            .extend(ids.into_iter().map(|id| Diagnostic {
+                kind: DiagnosticKind::ConflictingPrices,
+                severity: Severity::Error,
+                at: id,
+                scope: None,
+                qty: None,
+            }));
+    }
+    let mut d = diagnostic(DiagnosticKind::MissingPrice, Severity::Error, fact, scope);
+    d.qty = qty.cloned();
+    plan.diagnostics.push(d);
 }
 
 /// The value of `qty` base units of the reporting currency.
@@ -468,20 +504,22 @@ fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut 
     let get_blocked = state.blocked.contains(&get);
 
     if x.kind == ExchangeKind::Trade || &x.get.asset == rc {
+        let mut override_valued = false;
         let value = if &x.give.asset == rc {
             Some(reporting_value(state, &give_qty))
         } else if &x.get.asset == rc {
             Some(reporting_value(state, &get_qty))
-        } else if let Some(v) = x.valuation.as_ref().filter(|v| &v.asset == rc) {
-            Some(reporting_value(state, &amount_units(state, v)))
         } else {
-            plan.diagnostics.push(diagnostic(
-                DiagnosticKind::MissingPrice,
-                Severity::Error,
-                fact,
-                &give,
-            ));
-            None
+            match ctx.prices.exchange(&fact.id, x, rc) {
+                Priced::Known { value, by_user } => {
+                    override_valued = by_user;
+                    Some(value)
+                }
+                unpriced => {
+                    missing_price(unpriced, fact, &give, None, plan);
+                    None
+                }
+            }
         };
         let intake = (get_net.is_positive() && !get_blocked).then(|| {
             plan.creates.push(Create {
@@ -518,6 +556,7 @@ fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut 
                     } else {
                         value.clone()
                     },
+                    override_valued,
                 });
                 realization = Some(r);
                 let segments = vec![

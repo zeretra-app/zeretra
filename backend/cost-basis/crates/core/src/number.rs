@@ -36,6 +36,14 @@ pub fn to_units(decimal: &Decimal, scale: u32) -> Option<BigInt> {
     Some(int * pow10(scale) + frac * pow10(scale - frac_len))
 }
 
+/// A decimal's exact value.
+pub fn decimal_value(decimal: &Decimal) -> BigRational {
+    let text = decimal.as_str();
+    let (int, frac) = text.split_once('.').unwrap_or((text, ""));
+    let digits: BigInt = format!("{int}{frac}").parse().expect("a checked decimal");
+    BigRational::new(digits, pow10(frac.len() as u32))
+}
+
 /// Base units as a value in whole units of the asset: `units / 10^scale`.
 pub fn units_value(units: &BigInt, scale: u32) -> BigRational {
     BigRational::new(units.clone(), pow10(scale))

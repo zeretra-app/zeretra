@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:price_observation:1",
+  "title": "price_observation/1",
+  "description": "One whole unit of asset is worth price of quote (docs/cost-basis-model.md §9.2). The engine uses it only for the event for_event names: an exchange with no reporting-currency side, or an intake whose basis is in another currency (an opening_balance, or a transfer_in with a declared cost). It's read in either direction and never chained. Which price applies to an event is the writer's choice: the engine never picks one by time. Without for_event it's for reporters (market value). Naming an absent event, or one no book prices, gets invalid_price; observations of the deciding rank that disagree get conflicting_prices.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "price_observation/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When the price was observed. For an event, it holds whenever it was written.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "asset": {
+      "description": "The asset priced.",
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "quote": {
+      "description": "The asset the price is in. Not the priced asset.",
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "price": {
+      "description": "How much quote one whole unit of asset is worth.",
+      "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+    },
+    "observer": {
+      "description": "Who observed it, in the order the engine prefers them: user (an override), exchange (a venue's own price), oracle.",
+      "enum": ["user", "exchange", "oracle"]
+    },
+    "for_event": {
+      "description": "The fact ID of the event it values.",
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "asset",
+    "quote",
+    "price",
+    "observer"
+  ],
+  "additionalProperties": false
+}

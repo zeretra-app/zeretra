@@ -207,6 +207,15 @@ pub enum PeriodKind {
     Custom,
 }
 
+/// Who observed a price, in the order the engine prefers them (§9.2): a user's override, then a
+/// venue's own price, then an oracle's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Observer {
+    User,
+    Exchange,
+    Oracle,
+}
+
 /// What a fact says happened. One variant per fact kind the engine reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
@@ -264,6 +273,16 @@ pub enum Body {
         cost: Amount,
         acquired_at: Option<Timestamp>,
     },
+    /// One whole unit of `asset` is worth `price` of `quote` (`price_observation/1`, §9.2). Used by
+    /// the engine only for the event `for_event` names: to value an exchange, or to convert a
+    /// basis into the reporting currency. One with no event is for reporters (market value).
+    PriceObservation {
+        asset: AssetId,
+        quote: AssetId,
+        price: Decimal,
+        observer: Observer,
+        for_event: Option<FactId>,
+    },
 }
 
 /// One entry of a Spec ID choice: take `qty` of `asset` from the nodes of `origin`.
@@ -298,6 +317,7 @@ impl Fact {
             Body::Retract { .. } => "retract/1",
             Body::OpeningBalance { .. } => "opening_balance/1",
             Body::BasisDeclaration { .. } => "basis_declaration/1",
+            Body::PriceObservation { .. } => "price_observation/1",
         }
     }
 }

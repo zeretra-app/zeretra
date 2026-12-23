@@ -1,0 +1,208 @@
+{
+  "description": "A basis in another currency, opening or declared, is converted by a price observed for the intake, read either way; observations of one rank that disagree are a conflict and leave the cost unknown.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    },
+    {
+      "id": "EUR",
+      "scale": 2
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "opening_balance/1",
+      "id": "o1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "10",
+      "basis": {
+        "asset": "EUR",
+        "qty": "900.00"
+      }
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "oracle",
+      "asset": "EUR",
+      "quote": "USD",
+      "price": "1.1",
+      "observer": "oracle",
+      "for_event": "o1"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "i1",
+      "occurred_at": "2026-01-01T01:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "5"
+    },
+    {
+      "schema_version": "basis_declaration/1",
+      "id": "d1",
+      "occurred_at": "2026-01-10T00:00:00.000000Z",
+      "source": "user",
+      "intake": "i1",
+      "cost": {
+        "asset": "EUR",
+        "qty": "400.00"
+      }
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p2",
+      "occurred_at": "2026-01-10T01:00:00.000000Z",
+      "source": "user",
+      "asset": "USD",
+      "quote": "EUR",
+      "price": "0.8",
+      "observer": "user",
+      "for_event": "i1"
+    },
+    {
+      "schema_version": "opening_balance/1",
+      "id": "o2",
+      "occurred_at": "2026-01-01T02:00:00.000000Z",
+      "source": "user",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "2",
+      "basis": {
+        "asset": "EUR",
+        "qty": "100.00"
+      }
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p3",
+      "occurred_at": "2026-01-01T02:00:00.000000Z",
+      "source": "oracle",
+      "asset": "EUR",
+      "quote": "USD",
+      "price": "1.1",
+      "observer": "oracle",
+      "for_event": "o2"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p4",
+      "occurred_at": "2026-01-01T02:00:00.000000Z",
+      "source": "oracle",
+      "asset": "EUR",
+      "quote": "USD",
+      "price": "1.2",
+      "observer": "oracle",
+      "for_event": "o2"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "15"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "2000.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "15",
+        "proceeds": "2000.00",
+        "basis": "1490.00",
+        "gain": "510.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "o1"
+            },
+            "qty": "10",
+            "cost": "990.00"
+          },
+          {
+            "node": {
+              "origin": "i1"
+            },
+            "qty": "5",
+            "cost": "500.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "2000.00",
+        "cost": "2000.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "o2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "2",
+        "acquired_at": "2026-01-01T02:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "conflicting_prices",
+        "severity": "error",
+        "at": "p3"
+      },
+      {
+        "kind": "conflicting_prices",
+        "severity": "error",
+        "at": "p4"
+      },
+      {
+        "kind": "missing_price",
+        "severity": "error",
+        "at": "o2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "2"
+      }
+    ]
+  }
+}

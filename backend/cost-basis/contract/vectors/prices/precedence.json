@@ -1,0 +1,430 @@
+{
+  "description": "A price observed for an exchange with no reporting-currency side values it: a user's override first (flagged), then the exchange's own valuation (converted from another currency), then a venue's price, then an oracle's; within a rank, what's received before what's given.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    },
+    {
+      "id": "ABC",
+      "scale": 0
+    },
+    {
+      "id": "EUR",
+      "scale": 2
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "1000.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "s1",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "2"
+      },
+      "get": {
+        "asset": "ABC",
+        "qty": "4"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p11",
+      "occurred_at": "2026-01-03T01:00:00.000000Z",
+      "source": "oracle",
+      "asset": "ABC",
+      "quote": "USD",
+      "price": "60",
+      "observer": "oracle",
+      "for_event": "s1"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p12",
+      "occurred_at": "2026-01-03T01:00:00.000000Z",
+      "source": "oracle",
+      "asset": "XYZ",
+      "quote": "USD",
+      "price": "110",
+      "observer": "oracle",
+      "for_event": "s1"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p13",
+      "occurred_at": "2026-01-03T01:00:00.000000Z",
+      "source": "exchange",
+      "asset": "XYZ",
+      "quote": "USD",
+      "price": "105",
+      "observer": "exchange",
+      "for_event": "s1"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "s2",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "3"
+      },
+      "get": {
+        "asset": "ABC",
+        "qty": "5"
+      },
+      "kind": "trade",
+      "valuation": {
+        "asset": "USD",
+        "qty": "330.00"
+      }
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p21",
+      "occurred_at": "2026-01-04T01:00:00.000000Z",
+      "source": "oracle",
+      "asset": "ABC",
+      "quote": "USD",
+      "price": "70",
+      "observer": "oracle",
+      "for_event": "s2"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p22",
+      "occurred_at": "2026-01-20T00:00:00.000000Z",
+      "source": "user",
+      "asset": "USD",
+      "quote": "XYZ",
+      "price": "0.025",
+      "observer": "user",
+      "for_event": "s2"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "s3",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "1"
+      },
+      "get": {
+        "asset": "ABC",
+        "qty": "2"
+      },
+      "kind": "trade",
+      "valuation": {
+        "asset": "EUR",
+        "qty": "90.00"
+      }
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p31",
+      "occurred_at": "2026-01-05T01:00:00.000000Z",
+      "source": "exchange",
+      "asset": "EUR",
+      "quote": "USD",
+      "price": "1.1",
+      "observer": "exchange",
+      "for_event": "s3"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p32",
+      "occurred_at": "2026-01-05T01:00:00.000000Z",
+      "source": "oracle",
+      "asset": "ABC",
+      "quote": "USD",
+      "price": "60",
+      "observer": "oracle",
+      "for_event": "s3"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p33",
+      "occurred_at": "2026-01-05T01:00:00.000000Z",
+      "source": "exchange",
+      "asset": "ABC",
+      "quote": "USD",
+      "price": "55",
+      "observer": "exchange",
+      "for_event": "s3"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "s4",
+      "occurred_at": "2026-01-06T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "ABC",
+        "qty": "3"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "1"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p41",
+      "occurred_at": "2026-01-06T01:00:00.000000Z",
+      "source": "oracle",
+      "asset": "ABC",
+      "quote": "USD",
+      "price": "50",
+      "observer": "oracle",
+      "for_event": "s4"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p42",
+      "occurred_at": "2026-01-06T01:00:00.000000Z",
+      "source": "oracle",
+      "asset": "XYZ",
+      "quote": "USD",
+      "price": "160",
+      "observer": "oracle",
+      "for_event": "s4"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p43",
+      "occurred_at": "2026-01-06T02:00:00.000000Z",
+      "source": "oracle",
+      "asset": "XYZ",
+      "quote": "USD",
+      "price": "160.00",
+      "observer": "oracle",
+      "for_event": "s4"
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "p0",
+      "occurred_at": "2026-01-06T03:00:00.000000Z",
+      "source": "oracle",
+      "asset": "XYZ",
+      "quote": "USD",
+      "price": "999",
+      "observer": "oracle"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1000.00",
+        "proceeds": "1000.00",
+        "basis": "1000.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "1000.00",
+            "cost": "1000.00"
+          }
+        ]
+      },
+      {
+        "event": "s1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "2",
+        "proceeds": "210.00",
+        "basis": "200.00",
+        "gain": "10.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "2",
+            "cost": "200.00"
+          }
+        ]
+      },
+      {
+        "event": "s2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "3",
+        "proceeds": "120.00",
+        "basis": "300.00",
+        "gain": "-180.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1",
+              "event": "s1"
+            },
+            "qty": "3",
+            "cost": "300.00"
+          }
+        ],
+        "flags": [
+          "override_valued"
+        ]
+      },
+      {
+        "event": "s3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "1",
+        "proceeds": "99.00",
+        "basis": "100.00",
+        "gain": "-1.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1",
+              "event": "s2"
+            },
+            "qty": "1",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "s4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "ABC"
+        },
+        "qty": "3",
+        "proceeds": "160.00",
+        "basis": "157.50",
+        "gain": "2.50",
+        "edges": [
+          {
+            "node": {
+              "origin": "s1"
+            },
+            "qty": "3",
+            "cost": "157.50"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "s1",
+          "event": "s4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "ABC"
+        },
+        "qty": "1",
+        "cost": "52.50",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "s2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "ABC"
+        },
+        "qty": "5",
+        "cost": "120.00",
+        "acquired_at": "2026-01-04T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "s3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "ABC"
+        },
+        "qty": "2",
+        "cost": "99.00",
+        "acquired_at": "2026-01-05T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "s3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "4",
+        "cost": "400.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "s4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "1",
+        "cost": "160.00",
+        "acquired_at": "2026-01-06T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": []
+  }
+}

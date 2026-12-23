@@ -6,7 +6,7 @@ use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use zeretra_cost_basis_core::{
     AccountId, Amount, AssetId, BigInt, BigRational, Body, Book, Checkpoint, ComputeRequest,
-    ComputeResult, Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, Method,
+    ComputeResult, Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, Method, Observer,
     PeriodKind, Scope, Selected, Timestamp, Transfer, compute, facts_to_resume,
 };
 
@@ -54,6 +54,16 @@ enum Op {
         units: u64,
         basis: Option<u64>,
         back: Option<usize>,
+    },
+    /// XYZ traded for ABC: with its own USD valuation (`valued`) or none, worth `cents_each` per
+    /// unit of what's received (`by_get`) or of what's given.
+    Swap {
+        acct: usize,
+        units: u64,
+        got: u64,
+        cents_each: u64,
+        by_get: bool,
+        valued: bool,
     },
 }
 
@@ -120,6 +130,25 @@ fn op(price: Option<u64>, gifts: bool, lossy: bool) -> impl Strategy<Value = Op>
                 })
                 .boxed(),
         );
+        ops.push(
+            (
+                0usize..2,
+                1u64..50,
+                1u64..50,
+                1u64..50_000,
+                any::<bool>(),
+                prop::bool::weighted(0.75),
+            )
+                .prop_map(|(acct, units, got, cents_each, by_get, valued)| Op::Swap {
+                    acct,
+                    units,
+                    got,
+                    cents_each,
+                    by_get,
+                    valued,
+                })
+                .boxed(),
+        );
     }
     proptest::strategy::Union::new(ops)
 }
@@ -142,6 +171,10 @@ fn usd() -> AssetId {
 
 fn xyz() -> AssetId {
     AssetId::new("XYZ").unwrap()
+}
+
+fn abc() -> AssetId {
+    AssetId::new("ABC").unwrap()
 }
 
 fn at(i: usize) -> Timestamp {
@@ -285,6 +318,21 @@ fn facts(ops: &[Op]) -> Vec<Fact> {
                     acquired_at: back.map(|b| at((i * 10).saturating_sub(b))),
                 },
             )),
+            Op::Swap {
+                acct,
+                units,
+                got,
+                cents_each,
+                by_get,
+                valued,
+            } => {
+                let mut swap = trade(acct, amount(xyz(), whole(units)), amount(abc(), whole(got)));
+                if let (Body::Exchange(x), true) = (&mut swap, valued) {
+                    let priced = if by_get { got } else { units };
+                    x.valuation = Some(amount(usd(), cents(priced * cents_each)));
+                }
+                out.push(fact(i, "", swap));
+            }
         }
     }
     out
@@ -297,7 +345,7 @@ fn request(method: Method, facts: Vec<Fact>) -> ComputeRequest {
             reporting_currency: usd(),
             regime: "neutral".into(),
         },
-        assets: BTreeMap::from([(usd(), 2), (xyz(), 0)]),
+        assets: BTreeMap::from([(usd(), 2), (xyz(), 0), (abc(), 0)]),
         facts,
         as_of: None,
         checkpoint: None,
@@ -488,6 +536,92 @@ fn declaration(
             acquired_at,
         },
     }
+}
+
+const OBSERVERS: [Observer; 3] = [Observer::User, Observer::Exchange, Observer::Oracle];
+
+/// One whole unit of `asset` is worth `price` of `quote`, observed for `event` (or none).
+fn observation(
+    name: &str,
+    asset: AssetId,
+    quote: AssetId,
+    price: Decimal,
+    observer: Observer,
+    event: Option<&FactId>,
+    written: Timestamp,
+) -> Fact {
+    Fact {
+        id: id(name.into()),
+        occurred_at: written,
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::PriceObservation {
+            asset,
+            quote,
+            price,
+            observer,
+            for_event: event.cloned(),
+        },
+    }
+}
+
+/// Prices in cents whose inverse terminates, with that inverse: 1 USD in units of the asset.
+const INVERTIBLE: [(u64, &str); 12] = [
+    (1, "100"),
+    (2, "50"),
+    (4, "25"),
+    (5, "20"),
+    (8, "12.5"),
+    (16, "6.25"),
+    (25, "4"),
+    (40, "2.5"),
+    (125, "0.8"),
+    (400, "0.25"),
+    (1000, "0.1"),
+    (3125, "0.032"),
+];
+
+/// Price observations of any pair of the three assets, by any observer, for any fact of the
+/// history (or a fact that isn't there, or none), written at any second. Half of them (`swap`)
+/// price a swap's side in USD, either way, so that most histories have values decided by them.
+fn observations(
+    facts: &[Fact],
+    picks: &[(prop::sample::Index, bool, u8, u64, usize, usize)],
+) -> Vec<Fact> {
+    let assets = [usd(), xyz(), abc()];
+    let swaps: Vec<&Fact> = facts
+        .iter()
+        .filter(|f| matches!(&f.body, Body::Exchange(x) if x.get.asset == abc()))
+        .collect();
+    picks
+        .iter()
+        .enumerate()
+        .map(|(n, (target, swap, pair, price, observer, written))| {
+            let missing = id("nope".into());
+            let (a, q, event) = if *swap && !swaps.is_empty() {
+                // USD with XYZ or ABC, either way round.
+                let (a, q) = [(1, 0), (2, 0), (0, 1), (0, 2)][*pair as usize % 4];
+                (a, q, Some(&swaps[target.index(swaps.len())].id))
+            } else {
+                let pair = *pair as usize % 6;
+                let event = match target.index(facts.len() + 2) {
+                    i if i < facts.len() => Some(&facts[i].id),
+                    i if i == facts.len() => Some(&missing),
+                    _ => None,
+                };
+                (pair / 2, (pair / 2 + 1 + pair % 2) % 3, event)
+            };
+            observation(
+                &format!("p{n}"),
+                assets[a].clone(),
+                assets[q].clone(),
+                cents(*price),
+                OBSERVERS[*observer % 3],
+                event,
+                at(*written),
+            )
+        })
+        .collect()
 }
 
 fn picks_of_retractions(
@@ -712,6 +846,12 @@ fn balances(ops: &[Op]) -> BTreeMap<Scope, i128> {
                 add(scope(acct, xyz()), units as i128)
             }
             Op::Withdraw { acct, units } => add(scope(acct, xyz()), -(units as i128)),
+            Op::Swap {
+                acct, units, got, ..
+            } => {
+                add(scope(acct, xyz()), -(units as i128));
+                add(scope(acct, abc()), got as i128);
+            }
         }
     }
     b
@@ -780,7 +920,7 @@ fn feasible(ops: Vec<Op>) -> Vec<Op> {
                     }
                 })
             }
-            Op::Gift { .. } | Op::Withdraw { .. } | Op::Open { .. } => None,
+            Op::Gift { .. } | Op::Withdraw { .. } | Op::Open { .. } | Op::Swap { .. } => None,
         };
         out.extend(op);
     }
@@ -1053,6 +1193,144 @@ proptest! {
         prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &cut_picks), minimal), full);
     }
 
+    /// A price observed for an exchange is its valuation (§9.2): every valued swap either keeps
+    /// its own valuation or has it replaced by an observation of the same value (of either side,
+    /// by any observer, written at any second); with observations of lower ranks, and of the
+    /// given side when the received side is priced, at any price, it computes exactly as before.
+    /// A user's override is flagged on the swap's realization, and nothing else is.
+    #[test]
+    fn a_price_for_the_event_is_its_valuation(
+        ops in history(None, true, true),
+        method in method(),
+        picks in prop::collection::vec(
+            (0usize..4, 0usize..400, prop::collection::vec((any::<bool>(), 1u64..100_000), 0..3)),
+            40,
+        ),
+    ) {
+        let want = run(method, facts(&ops));
+        let mut priced = facts(&ops);
+        let mut overridden = BTreeSet::new();
+        let mut n = 0;
+        let mut written = Vec::new();
+        for (i, op) in ops.iter().enumerate() {
+            let Op::Swap { cents_each, by_get, valued: true, .. } = *op else {
+                continue;
+            };
+            let (rank, second, noise) = &picks[i];
+            let swap = id(format!("f{i:03}"));
+            let side = |get: bool| if get { abc() } else { xyz() };
+            let mut add = |asset, price, observer| {
+                written.push(observation(
+                    &format!("p{n}"), asset, usd(), price, observer, Some(&swap), at(*second),
+                ));
+                n += 1;
+            };
+            // Rank 1 is the swap's own valuation, between a user's override and a venue's price.
+            let lower: &[Observer] = if *rank == 1 {
+                &OBSERVERS[1..]
+            } else {
+                let observer = OBSERVERS[if *rank == 0 { 0 } else { rank - 1 }];
+                let f = priced.iter_mut().find(|f| f.id == swap).expect("the swap");
+                let Body::Exchange(x) = &mut f.body else { unreachable!() };
+                x.valuation = None;
+                if observer == Observer::User {
+                    overridden.insert(swap.clone());
+                }
+                add(side(by_get), cents(cents_each), observer);
+                for (_, price) in noise.iter().filter(|_| by_get) {
+                    // At the deciding rank, the side it doesn't prefer.
+                    add(side(false), cents(*price), observer);
+                }
+                &OBSERVERS[OBSERVERS.iter().position(|o| *o == observer).unwrap() + 1..]
+            };
+            for (get, price) in noise {
+                for o in lower {
+                    add(side(*get), cents(*price), *o);
+                }
+            }
+        }
+        priced.extend(written);
+        let mut got = run(method, priced);
+        for r in &mut got.realizations {
+            prop_assert_eq!(r.override_valued, overridden.contains(&r.event), "{}", r.event);
+            r.override_valued = false;
+        }
+        prop_assert_eq!(got.realizations, want.realizations);
+        prop_assert_eq!(got.open, want.open);
+        prop_assert_eq!(got.diagnostics, want.diagnostics);
+    }
+
+    /// A basis in another currency, converted by a price observed for the intake, is the
+    /// converted basis stated (§9.2): every opening balance with a basis, restated as a quantity
+    /// of ABC with an ABC price (read directly or inverted, by any observer, written at any
+    /// second) of the same value, computes exactly as before.
+    #[test]
+    fn converting_a_basis_is_stating_it(
+        ops in history(None, true, true),
+        method in method(),
+        picks in prop::collection::vec(
+            (any::<bool>(), 0u64..2_000, 0usize..12, any::<bool>(), 0usize..3, 0usize..400),
+            40,
+        ),
+    ) {
+        let mut stated = facts(&ops);
+        let mut converted = stated.clone();
+        let mut n = 0;
+        for (i, op) in ops.iter().enumerate() {
+            let (Op::Open { basis: Some(_), .. }, (true, units, price, inverse, observer, written)) =
+                (op, picks[i])
+            else {
+                continue;
+            };
+            let (cents_each, inverted) = INVERTIBLE[price];
+            let open = id(format!("f{i:03}"));
+            let set = |facts: &mut Vec<Fact>, basis: Amount| {
+                let f = facts.iter_mut().find(|f| f.id == open).expect("the opening balance");
+                let Body::OpeningBalance { basis: b, .. } = &mut f.body else { unreachable!() };
+                *b = Some(basis);
+            };
+            set(&mut stated, Amount { asset: usd(), qty: value_cents(units * cents_each) });
+            set(
+                &mut converted,
+                Amount { asset: abc(), qty: Decimal::parse_value(&units.to_string()).unwrap() },
+            );
+            let (asset, quote, price) = if inverse {
+                (usd(), abc(), Decimal::parse(inverted).unwrap())
+            } else {
+                (abc(), usd(), cents(cents_each))
+            };
+            converted.push(observation(
+                &format!("p{n}"), asset, quote, price, OBSERVERS[observer], Some(&open), at(written),
+            ));
+            n += 1;
+        }
+        let (got, want) = (run(method, converted), run(method, stated));
+        prop_assert_eq!(got.realizations, want.realizations);
+        prop_assert_eq!(got.open, want.open);
+        prop_assert_eq!(got.diagnostics, want.diagnostics);
+    }
+
+    /// Resuming equals computing from zero with price observations of any pair, by any
+    /// observer, for any fact (one that isn't there, or none), written on either side of a cut:
+    /// an observation is read before the fold, like a declaration.
+    #[test]
+    fn resume_equals_full_with_prices(
+        ops in history(None, true, true),
+        method in method(),
+        picks in prop::collection::vec(
+            (any::<prop::sample::Index>(), any::<bool>(), any::<u8>(), 1u64..100_000, 0usize..3, 0usize..400),
+            0..10,
+        ),
+        cut_picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let mut all = facts(&ops);
+        let observed = observations(&all, &picks);
+        all.extend(observed);
+        let full = run(method, all.clone());
+        prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &cut_picks), minimal), full);
+    }
+
     /// Withdrawing a fact is leaving it out (§3.4): a history with retraction chains, elections
     /// included, gives exactly what the history without the withdrawn facts and the retractions
     /// gives, checkpoint included. Retracting a retraction brings its fact back.
@@ -1296,7 +1574,8 @@ proptest! {
         prop_assert_eq!(in_pieces(Method::SpecId, &all, &cuts(&ops, &picks), minimal), full);
     }
 
-    /// HIFO blocks only after something made a non-reporting cost unknown.
+    /// HIFO blocks only after something made a non-reporting cost unknown: an unknown basis, a
+    /// shortfall, or a swap with no price (raised at its give side).
     #[test]
     fn hifo_blocks_only_after_an_unknown_cost(ops in history(None, true, true)) {
         let result = run(Method::Hifo, facts(&ops));
@@ -1306,8 +1585,12 @@ proptest! {
             .position(|d| d.kind == DiagnosticKind::HifoUnknownBasis);
         if let Some(at) = first_block {
             let cause = result.diagnostics[..at].iter().any(|d| {
-                matches!(d.kind, DiagnosticKind::UnknownBasis | DiagnosticKind::Shortfall)
-                    && d.scope.as_ref().is_some_and(|s| s.asset == xyz())
+                matches!(
+                    d.kind,
+                    DiagnosticKind::UnknownBasis
+                        | DiagnosticKind::Shortfall
+                        | DiagnosticKind::MissingPrice
+                ) && d.scope.as_ref().is_some_and(|s| s.asset != usd())
             });
             prop_assert!(cause, "{:?}", result.diagnostics);
         }
@@ -1400,6 +1683,18 @@ fn retractions_naming_each_other_are_refused() {
     // A counting retraction from outside decides the cycle: a is withdrawn, so b counts.
     let outside = retract("o", &id("a".into()), at(0));
     assert!(compute(&request(Method::Fifo, vec![a, b, outside])).is_ok());
+}
+
+#[test]
+fn a_price_of_an_asset_in_itself_is_refused() {
+    let p = observation("p", xyz(), xyz(), whole(2), Observer::Oracle, None, at(0));
+    let refused = compute(&request(Method::Fifo, vec![p])).expect_err("refused");
+    assert_eq!(refused.len(), 1);
+    assert!(
+        refused[0].message.contains("another asset"),
+        "{:?}",
+        refused
+    );
 }
 
 #[test]

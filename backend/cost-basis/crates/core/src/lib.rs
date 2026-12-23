@@ -18,6 +18,7 @@ mod output;
 mod period;
 mod plan;
 mod planner;
+mod price;
 mod retract;
 mod selection;
 
@@ -26,8 +27,8 @@ pub use checkpoint::{
     CheckpointTransit, TransitPart, facts_to_resume,
 };
 pub use fact::{
-    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, PeriodKind,
-    Selected, Sequence, Timestamp, Transfer,
+    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, Observer,
+    PeriodKind, Selected, Sequence, Timestamp, Transfer,
 };
 pub use model::{
     Book, ComputeRequest, ComputeResult, Diagnostic, DiagnosticKind, Edge, Holding, InputError,
@@ -83,12 +84,14 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     };
     let periods = period::periods(&ordered);
     let declarations = declaration::declarations(&facts, &links, &request.assets);
+    let prices = price::prices(&facts);
     let ctx = planner::Ctx {
         facts: &facts,
         links: &links,
         selections: &selections,
         periods: &periods,
         declarations: &declarations,
+        prices: &prices,
     };
     let start = request.checkpoint.as_ref().and_then(|c| c.cut.clone());
     let mut next_seq = 0;
@@ -244,7 +247,7 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
                 {
                     check(&amount.asset, Some(&amount.qty));
                 }
-                // A valuation is used only in the reporting currency; its asset must be known.
+                // A valuation in another currency is converted by a price (§9.2).
                 if let Some(v) = &x.valuation {
                     check(&v.asset, Some(&v.qty));
                 }
@@ -294,6 +297,14 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
                 }
             }
             Body::BasisDeclaration { cost, .. } => check(&cost.asset, Some(&cost.qty)),
+            Body::PriceObservation { asset, quote, .. } => {
+                check(asset, None);
+                check(quote, None);
+                // A price of an asset in itself has no meaning.
+                if asset == quote {
+                    error(Some(&fact.id), "a price must quote another asset".into());
+                }
+            }
             Body::Retract { fact: target, .. } => {
                 if !all.contains_key(target) {
                     error(Some(&fact.id), format!("{target} isn't a fact"));

@@ -114,6 +114,8 @@ pub struct Realization {
     pub edges: Vec<Edge>,
     /// Proceeds or basis is unknown.
     pub incomplete: bool,
+    /// The event was valued by a user's price override (§9.2).
+    pub override_valued: bool,
 }
 
 /// An open node or pool.
@@ -170,6 +172,11 @@ pub enum DiagnosticKind {
     InvalidDeclaration,
     /// Several basis declarations for one intake. None of them is used.
     ConflictingDeclarations,
+    /// A price observation for an event that's absent or that no book prices (§9.2). Not used.
+    InvalidPrice,
+    /// Observations of the deciding rank give different prices for one side of an event (§9.2).
+    /// None is used, nor any lower rank: the value is unknown.
+    ConflictingPrices,
 }
 
 impl DiagnosticKind {
@@ -191,6 +198,8 @@ impl DiagnosticKind {
             Self::InvalidElection => "invalid_election",
             Self::InvalidDeclaration => "invalid_declaration",
             Self::ConflictingDeclarations => "conflicting_declarations",
+            Self::InvalidPrice => "invalid_price",
+            Self::ConflictingPrices => "conflicting_prices",
         }
     }
 

@@ -1,0 +1,11 @@
+{
+  "schema_version": "price_observation/1",
+  "id": "oracle:BTC-USD:2026-03-01T10:00Z",
+  "occurred_at": "2026-03-01T10:00:00.000000Z",
+  "source": "oracle",
+  "asset": "BTC",
+  "quote": "USD",
+  "price": "84250.12",
+  "observer": "broker",
+  "for_event": "binance:acct-1:fill:991"
+}

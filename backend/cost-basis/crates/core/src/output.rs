@@ -57,6 +57,7 @@ pub(crate) fn result(
             };
             Realization {
                 incomplete: gain.is_none(),
+                override_valued: raw.override_valued,
                 event: raw.event,
                 scope: raw.scope,
                 qty: raw.qty,

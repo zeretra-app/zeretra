@@ -44,6 +44,7 @@ pub const KINDS: &[&str] = &[
     "retract/1",
     "opening_balance/1",
     "basis_declaration/1",
+    "price_observation/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -87,6 +88,9 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "basis_declaration/1" => serde_json::from_value::<BasisDeclarationV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "price_observation/1" => serde_json::from_value::<PriceObservationV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -542,6 +546,50 @@ impl BasisDeclarationV1 {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PriceObservationV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    asset: String,
+    quote: String,
+    price: String,
+    observer: String,
+    for_event: Option<String>,
+}
+
+impl PriceObservationV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        bounded("price", &self.price, 100)?;
+        let body = Body::PriceObservation {
+            asset: asset(self.asset)?,
+            quote: asset(self.quote)?,
+            price: Decimal::parse(&self.price).map_err(FactError::Invalid)?,
+            observer: match self.observer.as_str() {
+                "user" => core::Observer::User,
+                "exchange" => core::Observer::Exchange,
+                "oracle" => core::Observer::Oracle,
+                other => return Err(FactError::Invalid(format!("unknown observer {other:?}"))),
+            },
+            for_event: self
+                .for_event
+                .map(|e| fact_id("for_event", e))
+                .transpose()?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
 /// Parses a method's name: `fifo`, `lifo`, `hifo`, `avg` or `spec_id`.
 pub fn method(name: &str) -> Option<core::Method> {
     Some(match name {
@@ -584,8 +632,12 @@ pub fn render(
                 r.money(&mut edge, "cost", e.cost.as_ref());
                 Value::Object(edge)
             }).collect());
-            if x.incomplete {
-                out.insert("flags".into(), json!(["incomplete"]));
+            let flags: Vec<&str> = [(x.incomplete, "incomplete"), (x.override_valued, "override_valued")]
+                .into_iter()
+                .filter_map(|(set, name)| set.then_some(name))
+                .collect();
+            if !flags.is_empty() {
+                out.insert("flags".into(), json!(flags));
             }
             Value::Object(out)
         }).collect::<Vec<_>>(),
