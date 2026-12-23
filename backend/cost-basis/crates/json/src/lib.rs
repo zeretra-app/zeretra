@@ -40,6 +40,7 @@ pub const KINDS: &[&str] = &[
     "transfer_link/1",
     "lot_select/1",
     "period_definition/1",
+    "method_election/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -71,6 +72,9 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "period_definition/1" => serde_json::from_value::<PeriodDefinitionV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "method_election/1" => serde_json::from_value::<MethodElectionV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -372,6 +376,40 @@ impl PeriodDefinitionV1 {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MethodElectionV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: Option<String>,
+    asset: Option<String>,
+    method: String,
+    from_period: String,
+}
+
+impl MethodElectionV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::MethodElection {
+            account: self.account.map(account).transpose()?,
+            asset: self.asset.map(asset).transpose()?,
+            method: method(&self.method)
+                .ok_or_else(|| FactError::Invalid(format!("unknown method {:?}", self.method)))?,
+            from_period: fact_id("from_period", self.from_period)?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
 /// Parses a method's name: `fifo`, `lifo`, `hifo`, `avg` or `spec_id`.
 pub fn method(name: &str) -> Option<core::Method> {
     Some(match name {
@@ -574,10 +612,31 @@ pub fn checkpoint_to_json(c: &core::Checkpoint) -> Value {
         if let Some(cost) = &p.cost {
             o.insert("cost".into(), ratio(cost).into());
         }
+        let parts = p.parts.iter().map(|part| {
+            json!({
+                "origin": node(&NodeId { origin: part.origin.clone(), event: None }),
+                "acquired_at": part.acquired_at.as_str(),
+                "seq": part.seq.to_string(),
+                "qty": part.qty.to_string(),
+            })
+        });
+        o.insert("parts".into(), parts.collect());
         Value::Object(o)
     });
     out.insert("pools".into(), pools.collect());
     out.insert("blocked".into(), c.blocked.iter().map(scope).collect());
+    let elections = c.elections.iter().map(|e| {
+        let mut o = Map::new();
+        if let Some(account) = &e.account {
+            o.insert("account".into(), account.as_str().into());
+        }
+        if let Some(asset) = &e.asset {
+            o.insert("asset".into(), asset.as_str().into());
+        }
+        o.insert("method".into(), method_name(e.method).into());
+        Value::Object(o)
+    });
+    out.insert("elections".into(), elections.collect());
     let transit = c.transit.iter().map(|t| {
         let mut o = Map::new();
         o.insert("into".into(), t.into.as_str().into());
@@ -638,12 +697,43 @@ pub fn checkpoint_from_json(v: &Value) -> Result<core::Checkpoint, String> {
                     .transpose()?,
                 qty: int(p, "qty")?,
                 cost: optional_ratio(p, "cost")?,
+                parts: list(p, "parts")?
+                    .iter()
+                    .map(|part| {
+                        Ok(core::CheckpointPoolPart {
+                            origin: node_from(field(part, "origin")?)?.origin,
+                            acquired_at: Timestamp::parse(text(part, "acquired_at")?)?,
+                            seq: count(part, "seq")?,
+                            qty: int(part, "qty")?,
+                        })
+                    })
+                    .collect::<Result<_, String>>()?,
             })
         })
         .collect::<Result<_, String>>()?;
     let blocked = list(v, "blocked")?
         .iter()
         .map(scope_from)
+        .collect::<Result<_, String>>()?;
+    let elections = list(v, "elections")?
+        .iter()
+        .map(|e| {
+            let optional = |name: &str| {
+                e.get(name)
+                    .map(|x| x.as_str().ok_or(format!("{name} isn't a string")))
+            };
+            Ok(core::CheckpointElection {
+                account: optional("account")
+                    .transpose()?
+                    .map(AccountId::new)
+                    .transpose()?,
+                asset: optional("asset")
+                    .transpose()?
+                    .map(AssetId::new)
+                    .transpose()?,
+                method: method(text(e, "method")?).ok_or("unknown method")?,
+            })
+        })
         .collect::<Result<_, String>>()?;
     let transit = list(v, "transit")?
         .iter()
@@ -681,6 +771,7 @@ pub fn checkpoint_from_json(v: &Value) -> Result<core::Checkpoint, String> {
         lots,
         pools,
         blocked,
+        elections,
         transit,
     })
 }

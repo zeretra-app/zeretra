@@ -1,6 +1,7 @@
 //! Facts as the engine reads them (spec §3). Parsing them from c1 JSON is the `json` crate's job;
 //! the types here check their own lexical rules again, so the core never trusts its caller.
 
+use crate::model::Method;
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -220,6 +221,14 @@ pub enum Body {
         end: Timestamp,
         kind: PeriodKind,
     },
+    /// The method in force from the start of the fiscal period `from_period`, for every scope
+    /// matching `account` and `asset` (absent = any) (`method_election/1`, §8.3).
+    MethodElection {
+        account: Option<AccountId>,
+        asset: Option<AssetId>,
+        method: Method,
+        from_period: FactId,
+    },
 }
 
 /// One entry of a Spec ID choice: take `qty` of `asset` from the nodes of `origin`.
@@ -250,6 +259,7 @@ impl Fact {
             Body::TransferLink { .. } => "transfer_link/1",
             Body::LotSelect { .. } => "lot_select/1",
             Body::PeriodDefinition { .. } => "period_definition/1",
+            Body::MethodElection { .. } => "method_election/1",
         }
     }
 }

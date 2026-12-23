@@ -6,7 +6,7 @@
 //! construction: each node is spent whole, exactly once, its remainder's cost is the node's cost
 //! minus what was consumed, and every consumed cost is routed to exactly one destination.
 
-use crate::fact::{AssetId, FactId, Timestamp};
+use crate::fact::{AccountId, AssetId, FactId, Timestamp};
 use crate::model::{Diagnostic, Holding, Method, NodeId, Origin, Scope};
 use crate::number::{Cost, add, share, units_value};
 use num_bigint::BigInt;
@@ -33,11 +33,48 @@ impl Lot {
 }
 
 /// An AVG pool's latest state (§8.1). `state` names the event that produced it.
+///
+/// Cost comes only from the average, C/Q. Alongside it the pool tracks which origins it holds,
+/// oldest first (FIFO tracking): a spend takes the oldest origins first, each piece costing
+/// qty × C/Q. That keeps origins and dates through transfers and wraps, and lets a switch to a
+/// lot-based method split the pool by origin (§8.3). Σ part qty = Q always.
 #[derive(Clone, Debug)]
 pub(crate) struct Pool {
     pub state: Option<FactId>,
     pub qty: BigInt,
     pub cost: Cost,
+    /// One per origin, in FIFO order.
+    pub parts: Vec<PoolPart>,
+}
+
+/// The quantity of one origin in a pool.
+#[derive(Clone, Debug)]
+pub(crate) struct PoolPart {
+    pub origin: Origin,
+    pub acquired_at: Timestamp,
+    /// As for a lot: the fold position of the event that started the origin's line here.
+    pub seq: usize,
+    pub qty: BigInt,
+}
+
+impl Pool {
+    /// Adds `qty` of `origin`, merging with the origin's part if it has one.
+    pub fn take_in(&mut self, origin: Origin, acquired_at: Timestamp, seq: usize, qty: BigInt) {
+        if let Some(part) = self.parts.iter_mut().find(|p| p.origin == origin) {
+            debug_assert_eq!(part.acquired_at, acquired_at, "one origin, one date");
+            part.qty += qty;
+            return;
+        }
+        self.parts.push(PoolPart {
+            origin,
+            acquired_at,
+            seq,
+            qty,
+        });
+        self.parts.sort_by(|a, b| {
+            (&a.acquired_at, &a.origin, a.seq).cmp(&(&b.acquired_at, &b.origin, b.seq))
+        });
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -63,9 +100,19 @@ pub(crate) enum Transit {
     Blocked,
 }
 
+/// What a method election covers: every scope matching its account and asset (absent = any).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Target {
+    pub account: Option<AccountId>,
+    pub asset: Option<AssetId>,
+}
+
 #[derive(Debug)]
 pub(crate) struct State {
-    pub method: Method,
+    /// The method before any election.
+    pub book_method: Method,
+    /// The latest election per target (§8.3).
+    pub elections: BTreeMap<Target, Method>,
     pub reporting_currency: AssetId,
     pub scales: BTreeMap<AssetId, u32>,
     pub holdings: BTreeMap<Scope, Holdings>,
@@ -82,13 +129,30 @@ impl State {
     pub fn is_reporting(&self, scope: &Scope) -> bool {
         scope.asset == self.reporting_currency
     }
+
+    /// The method in force for `scope`: the most specific election covering it (account and
+    /// asset, then asset, then account, then the whole book), else the book's.
+    pub fn method_of(&self, scope: &Scope) -> Method {
+        let account = Some(scope.account.clone());
+        let asset = Some(scope.asset.clone());
+        [
+            (account.clone(), asset.clone()),
+            (None, asset),
+            (account, None),
+            (None, None),
+        ]
+        .into_iter()
+        .find_map(|(account, asset)| self.elections.get(&Target { account, asset }).copied())
+        .unwrap_or(self.book_method)
+    }
 }
 
 /// What a spend consumes from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Source {
     Node(NodeId),
-    Pool,
+    /// One origin's part of the scope's pool, at the pool's average cost.
+    Pool(Origin),
     /// Quantity beyond what was open (§11): unknown cost, except in the reporting currency.
     Shortfall,
 }
@@ -196,7 +260,7 @@ pub(crate) fn apply(
 ) -> Result<Vec<RawRealization>, String> {
     // Pass 1: validate and compute, without changing anything.
     let mut computed = Vec::with_capacity(plan.spends.len());
-    let mut spent: BTreeSet<(&Scope, Holding)> = BTreeSet::new();
+    let mut spent: BTreeSet<(&Scope, &Source)> = BTreeSet::new();
     let mut remainders: BTreeSet<(&Scope, NodeId)> = BTreeSet::new();
     for spend in &plan.spends {
         if state.blocked.contains(&spend.scope) {
@@ -224,11 +288,19 @@ pub(crate) fn apply(
                 }
                 (Holding::Node(id.clone()), lot.cost.clone(), lot.qty.clone())
             }
-            (Source::Pool, Some(Holdings::Pool(pool))) => {
+            (Source::Pool(origin), Some(Holdings::Pool(pool))) => {
                 let state = pool
                     .state
                     .clone()
                     .ok_or_else(|| format!("the pool in {:?} is empty", spend.scope))?;
+                let part = pool
+                    .parts
+                    .iter()
+                    .find(|p| &p.origin == origin)
+                    .ok_or_else(|| format!("{origin:?} isn't in the pool in {:?}", spend.scope))?;
+                if total > part.qty {
+                    return Err(format!("overspends {origin:?} in {:?}", spend.scope));
+                }
                 (Holding::Pool(state), pool.cost.clone(), pool.qty.clone())
             }
             (Source::Shortfall, _) => {
@@ -246,7 +318,7 @@ pub(crate) fn apply(
         if total > whole {
             return Err(format!("overspends {edge:?} in {:?}", spend.scope));
         }
-        if spend.from != Source::Shortfall && !spent.insert((&spend.scope, edge.clone())) {
+        if spend.from != Source::Shortfall && !spent.insert((&spend.scope, &spend.from)) {
             return Err(format!("spends {edge:?} twice"));
         }
         let slice_costs = spend
@@ -278,7 +350,14 @@ pub(crate) fn apply(
                     if r_scope != &spend.scope {
                         return Err("a disposal slice from another scope".into());
                     }
-                    edges[*r].push((done.edge.clone(), slice.qty.clone(), cost.clone()));
+                    // A pool's origins are one holding to the reader: one edge per pool state.
+                    match edges[*r].last_mut() {
+                        Some((h, q, c)) if *h == done.edge => {
+                            *q += &slice.qty;
+                            *c = add(c, cost);
+                        }
+                        _ => edges[*r].push((done.edge.clone(), slice.qty.clone(), cost.clone())),
+                    }
                 }
                 Route::Deduct(r) => {
                     let d = deduct.get_mut(*r).ok_or_else(bad)?;
@@ -317,7 +396,7 @@ pub(crate) fn apply(
                 return Err("a reporting-currency node's cost isn't its quantity".into());
             }
         }
-        if state.method != Method::Avg {
+        if state.method_of(&create.scope) != Method::Avg {
             let clash = remainders.contains(&(&create.scope, create.id.clone()))
                 || matches!(state.holdings.get(&create.scope), Some(Holdings::Lots(lots))
                     if lots.iter().any(|l| l.id == create.id));
@@ -330,11 +409,11 @@ pub(crate) fn apply(
         }
     }
     let mut created: BTreeSet<(&Scope, &NodeId)> = BTreeSet::new();
-    if state.method != Method::Avg
-        && !plan
-            .creates
-            .iter()
-            .all(|c| created.insert((&c.scope, &c.id)))
+    if !plan
+        .creates
+        .iter()
+        .filter(|c| state.method_of(&c.scope) != Method::Avg)
+        .all(|c| created.insert((&c.scope, &c.id)))
     {
         return Err("two created nodes share an ID".into());
     }
@@ -377,7 +456,16 @@ pub(crate) fn apply(
                     });
                 }
             }
-            (Source::Pool, Some(Holdings::Pool(pool))) => {
+            (Source::Pool(origin), Some(Holdings::Pool(pool))) => {
+                let at = pool
+                    .parts
+                    .iter()
+                    .position(|p| &p.origin == origin)
+                    .expect("validated");
+                pool.parts[at].qty -= &consumed_qty;
+                if pool.parts[at].qty.is_zero() {
+                    pool.parts.remove(at);
+                }
                 pool.qty -= &consumed_qty;
                 pool.cost = match (&pool.cost, &consumed_cost) {
                     (Some(c), Some(used)) => Some(c - used),
@@ -391,14 +479,19 @@ pub(crate) fn apply(
                     );
                     pool.cost = Some(BigRational::zero());
                 }
+                debug_assert_eq!(
+                    pool.parts.iter().map(|p| &p.qty).sum::<BigInt>(),
+                    pool.qty,
+                    "the parts are the pool"
+                );
                 pool.state = Some(event.clone());
             }
             (Source::Shortfall, _) => {}
             _ => unreachable!("validated"),
         }
     }
-    let method = state.method;
     for (create, cost) in plan.creates.into_iter().zip(create_costs) {
+        let method = state.method_of(&create.scope);
         let holdings = state
             .holdings
             .entry(create.scope.clone())
@@ -413,8 +506,9 @@ pub(crate) fn apply(
             }),
             Holdings::Pool(pool) => {
                 pool.cost = add(&pool.cost, &cost);
-                pool.qty += create.qty;
+                pool.qty += &create.qty;
                 pool.state = Some(event.clone());
+                pool.take_in(create.id.origin, create.acquired_at, seq, create.qty);
             }
         }
     }
@@ -469,7 +563,78 @@ pub(crate) fn empty(method: Method) -> Holdings {
             state: None,
             qty: BigInt::zero(),
             cost: Some(BigRational::zero()),
+            parts: Vec::new(),
         }),
         _ => Holdings::Lots(Vec::new()),
+    }
+}
+
+/// A method election takes effect (§8.3), as the event `event`. Every scope whose method changes
+/// is converted on the spot; scopes that don't exist yet start with the new method. A scope that
+/// holds nothing is dropped rather than converted.
+///
+/// - Between lot-based methods nothing changes: only the matcher does.
+/// - Lots → AVG: the lots merge into a pool, Q = Σ qty and C = Σ cost, keeping their origins.
+/// - AVG → lots: one lot per origin the pool tracks, costing C × q/Q exactly, so Σ qty = Q and
+///   Σ cost = C. Each keeps its origin's date and fold position; its node is named by the
+///   election. A regime may later choose another split.
+pub(crate) fn elect(state: &mut State, event: &FactId, target: Target, method: Method) {
+    let before: Vec<(Scope, Method)> = state
+        .holdings
+        .keys()
+        .map(|s| (s.clone(), state.method_of(s)))
+        .collect();
+    state.elections.insert(target, method);
+    for (scope, old) in before {
+        let new = state.method_of(&scope);
+        let holdings = state.holdings.get_mut(&scope).expect("listed above");
+        match (holdings, old == Method::Avg, new == Method::Avg) {
+            (Holdings::Lots(lots), false, true) => {
+                let mut lots: Vec<Lot> = std::mem::take(lots);
+                lots.sort_by(|a, b| a.fifo_key().cmp(&b.fifo_key()));
+                let mut pool = Pool {
+                    state: None,
+                    qty: BigInt::zero(),
+                    cost: Some(BigRational::zero()),
+                    parts: Vec::new(),
+                };
+                for lot in lots {
+                    pool.qty += &lot.qty;
+                    pool.cost = add(&pool.cost, &lot.cost);
+                    pool.take_in(lot.id.origin, lot.acquired_at, lot.seq, lot.qty);
+                }
+                // Converting nothing leaves nothing: an empty holding isn't in a checkpoint, so
+                // creating one here would make a resumed fold differ from a full one.
+                if pool.qty.is_positive() {
+                    pool.state = Some(event.clone());
+                    state.holdings.insert(scope, Holdings::Pool(pool));
+                } else {
+                    state.holdings.remove(&scope);
+                }
+            }
+            (Holdings::Pool(pool), true, false) => {
+                let lots = pool
+                    .parts
+                    .iter()
+                    .map(|p| Lot {
+                        id: NodeId {
+                            origin: p.origin.clone(),
+                            event: Some(event.clone()),
+                        },
+                        qty: p.qty.clone(),
+                        cost: share(&pool.cost, &p.qty, &pool.qty),
+                        acquired_at: p.acquired_at.clone(),
+                        seq: p.seq,
+                    })
+                    .collect::<Vec<_>>();
+                if lots.is_empty() {
+                    state.holdings.remove(&scope);
+                } else {
+                    state.holdings.insert(scope, Holdings::Lots(lots));
+                }
+            }
+            (_, false, false) | (_, true, true) => {}
+            _ => unreachable!("a scope's holdings match its method"),
+        }
     }
 }

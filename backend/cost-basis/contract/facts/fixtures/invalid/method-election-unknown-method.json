@@ -1,0 +1,10 @@
+{
+  "schema_version": "method_election/1",
+  "id": "elect:avg-binance-btc",
+  "occurred_at": "2026-12-20T10:00:00.000000Z",
+  "source": "user",
+  "account": "binance:acct-1",
+  "asset": "BTC",
+  "method": "average",
+  "from_period": "period:fy2027"
+}

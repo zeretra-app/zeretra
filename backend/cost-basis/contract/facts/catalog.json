@@ -6,6 +6,7 @@
     "transfer_out/1": { "schema": "transfer_out/1.schema.json", "arrives": "0.0.0" },
     "transfer_link/1": { "schema": "transfer_link/1.schema.json", "arrives": "0.0.0" },
     "lot_select/1": { "schema": "lot_select/1.schema.json", "arrives": "0.1.0" },
-    "period_definition/1": { "schema": "period_definition/1.schema.json", "arrives": "0.1.0" }
+    "period_definition/1": { "schema": "period_definition/1.schema.json", "arrives": "0.1.0" },
+    "method_election/1": { "schema": "method_election/1.schema.json", "arrives": "0.1.0" }
   }
 }

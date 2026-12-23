@@ -64,13 +64,30 @@ pub(crate) fn links(facts: &BTreeMap<&FactId, &Fact>) -> Links {
     result
 }
 
-type Key<'a> = (&'a Timestamp, Option<&'a Sequence>, &'a FactId);
+type Key<'a> = (&'a Timestamp, u8, Option<&'a Sequence>, &'a FactId);
 
-fn key(fact: &Fact) -> Key<'_> {
-    (&fact.occurred_at, fact.source_sequence.as_ref(), &fact.id)
+/// A fact's place: its time, then elections before everything else at that time, then
+/// `source_sequence`, then ID. An election's time is its period's start, so every fact at or after
+/// the start uses the new method.
+fn key<'a>(fact: &'a Fact, facts: &BTreeMap<&FactId, &'a Fact>) -> Key<'a> {
+    match &fact.body {
+        Body::MethodElection { from_period, .. } => {
+            let Body::PeriodDefinition { start, .. } = &facts[from_period].body else {
+                unreachable!("elections name periods: validated");
+            };
+            (start, 0, fact.source_sequence.as_ref(), &fact.id)
+        }
+        _ => (
+            &fact.occurred_at,
+            1,
+            fact.source_sequence.as_ref(),
+            &fact.id,
+        ),
+    }
 }
 
-/// Orders facts by `occurred_at`, then `source_sequence` (absent first), then fact ID (§4).
+/// Orders facts by `occurred_at` (an election: its period's start, and before every other fact at
+/// that time), then `source_sequence` (absent first), then fact ID (§4).
 /// Causality overrides timestamps: a linked `TransferIn` that would sort before its `TransferOut`
 /// goes right after it instead.
 /// Returns each fact with its effective time: its own `occurred_at`, or for an anchored
@@ -83,11 +100,11 @@ pub(crate) fn order<'a>(
     let mut keyed: Vec<((Key<'a>, bool, &'a FactId), &'a Fact)> = facts
         .values()
         .map(|&fact| {
-            let own = key(fact);
+            let own = key(fact, facts);
             let anchored = links
                 .in_to_out
                 .get(&fact.id)
-                .map(|out| key(facts[out]))
+                .map(|out| key(facts[out], facts))
                 .filter(|out| *out > own);
             let sort = match anchored {
                 Some(out) => (out, true, &fact.id),
@@ -99,6 +116,6 @@ pub(crate) fn order<'a>(
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
     keyed
         .into_iter()
-        .map(|(((at, _, _), _, _), fact)| (fact, at))
+        .map(|(((at, ..), _, _), fact)| (fact, at))
         .collect()
 }

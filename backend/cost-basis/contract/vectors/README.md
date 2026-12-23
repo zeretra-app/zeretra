@@ -19,7 +19,8 @@ One JSON file per case, grouped by topic (`fifo/`, `avg/`, `transfers/`, ...):
 | `facts` | the input facts, valid against the fact schemas, in any order (the engine orders them) |
 | `expected` | `realizations`, `open` and `diagnostics`, as below |
 
-`book` and `assets` stand in for elections and `AssetInfo` facts until those kinds exist.
+`book.method` is the method before any `method_election` among the facts; `assets` stands in for
+`AssetInfo` facts until that kind exists.
 
 ## Output
 

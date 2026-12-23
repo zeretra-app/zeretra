@@ -4,7 +4,7 @@
 
 use crate::fact::{FactId, Timestamp};
 use crate::model::{Book, NodeId, Origin, Scope};
-use crate::plan::{Holdings, Lot, Pool, State, Transit, TransitGroup};
+use crate::plan::{Holdings, Lot, Pool, PoolPart, State, Transit, TransitGroup};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +26,8 @@ pub struct Checkpoint {
     /// AVG pools, by scope, including empty ones that have a state.
     pub pools: Vec<CheckpointPool>,
     pub blocked: Vec<Scope>,
+    /// The elections in force, by target.
+    pub elections: Vec<CheckpointElection>,
     /// Quantity that left by a linked transfer out and hasn't arrived, by transfer in.
     pub transit: Vec<CheckpointTransit>,
 }
@@ -46,6 +48,24 @@ pub struct CheckpointPool {
     pub state: Option<FactId>,
     pub qty: BigInt,
     pub cost: Option<BigRational>,
+    /// The origins it holds, oldest first (FIFO tracking).
+    pub parts: Vec<CheckpointPoolPart>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointPoolPart {
+    pub origin: Origin,
+    pub acquired_at: Timestamp,
+    pub seq: usize,
+    pub qty: BigInt,
+}
+
+/// A method election in force: for scopes matching `account` and `asset` (absent = any).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointElection {
+    pub account: Option<crate::fact::AccountId>,
+    pub asset: Option<crate::fact::AssetId>,
+    pub method: crate::model::Method,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +110,16 @@ pub(crate) fn snapshot(
                 state: p.state.clone(),
                 qty: p.qty.clone(),
                 cost: p.cost.clone(),
+                parts: p
+                    .parts
+                    .iter()
+                    .map(|part| CheckpointPoolPart {
+                        origin: part.origin.clone(),
+                        acquired_at: part.acquired_at.clone(),
+                        seq: part.seq,
+                        qty: part.qty.clone(),
+                    })
+                    .collect(),
             }),
         }
     }
@@ -122,6 +152,15 @@ pub(crate) fn snapshot(
         lots,
         pools,
         blocked: state.blocked.iter().cloned().collect(),
+        elections: state
+            .elections
+            .iter()
+            .map(|(t, m)| CheckpointElection {
+                account: t.account.clone(),
+                asset: t.asset.clone(),
+                method: *m,
+            })
+            .collect(),
         transit,
     }
 }
@@ -150,11 +189,32 @@ pub(crate) fn restore(state: &mut State, checkpoint: &Checkpoint) {
                 state: p.state.clone(),
                 qty: p.qty.clone(),
                 cost: p.cost.clone(),
+                parts: p
+                    .parts
+                    .iter()
+                    .map(|part| PoolPart {
+                        origin: part.origin.clone(),
+                        acquired_at: part.acquired_at.clone(),
+                        seq: part.seq,
+                        qty: part.qty.clone(),
+                    })
+                    .collect(),
             }),
         );
     }
     state.holdings = holdings;
     state.blocked = checkpoint.blocked.iter().cloned().collect::<BTreeSet<_>>();
+    state.elections = checkpoint
+        .elections
+        .iter()
+        .map(|e| {
+            let target = crate::plan::Target {
+                account: e.account.clone(),
+                asset: e.asset.clone(),
+            };
+            (target, e.method)
+        })
+        .collect();
     state.transit = checkpoint
         .transit
         .iter()
@@ -183,13 +243,15 @@ pub(crate) fn assets(checkpoint: &Checkpoint) -> BTreeSet<&crate::fact::AssetId>
     let mut assets: BTreeSet<_> = checkpoint.lots.iter().map(|l| &l.scope.asset).collect();
     assets.extend(checkpoint.pools.iter().map(|p| &p.scope.asset));
     assets.extend(checkpoint.blocked.iter().map(|s| &s.asset));
+    assets.extend(checkpoint.elections.iter().filter_map(|e| e.asset.as_ref()));
     assets
 }
 
 /// The facts a resume from a checkpoint cut at `cut` needs (the input contract, §14): every fact
 /// after the cut, every link or selection naming one of those, every fact those name, and every
-/// period definition (a later fiscal period is checked against all earlier ones). The reference
-/// for what `ledger` sends; sending more is also correct.
+/// period definition and method election (a later fiscal period is checked against all earlier
+/// ones, and an election takes effect at its period's start, not when it was written). The
+/// reference for what `ledger` sends; sending more is also correct.
 pub fn facts_to_resume<'a>(
     facts: &'a [crate::fact::Fact],
     cut: &Timestamp,
@@ -204,7 +266,13 @@ pub fn facts_to_resume<'a>(
     };
     let mut included: BTreeSet<&FactId> = facts
         .iter()
-        .filter(|f| &f.occurred_at > cut || matches!(f.body, Body::PeriodDefinition { .. }))
+        .filter(|f| {
+            &f.occurred_at > cut
+                || matches!(
+                    f.body,
+                    Body::PeriodDefinition { .. } | Body::MethodElection { .. }
+                )
+        })
         .map(|f| &f.id)
         .collect();
     loop {

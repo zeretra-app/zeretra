@@ -1,0 +1,182 @@
+{
+  "description": "Electing AVG for an asset merges its lots into a pool (Q = \u03a3 qty, C = \u03a3 cost) at the period's start, though the election was written earlier. A sale across two origins is one edge from the pool. Other assets keep the book's method.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "2200.00"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p-h2",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-07-01T00:00:00.000000Z",
+      "end": "2027-01-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "1000.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-02-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "1200.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "method_election/1",
+      "id": "e1",
+      "occurred_at": "2026-06-10T00:00:00.000000Z",
+      "source": "user",
+      "method": "avg",
+      "from_period": "p-h2",
+      "asset": "XYZ"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-08-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "15"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "1800.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1000.00",
+        "proceeds": "1000.00",
+        "basis": "1000.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "1000.00",
+            "cost": "1000.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1200.00",
+        "proceeds": "1200.00",
+        "basis": "1200.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "1200.00",
+            "cost": "1200.00"
+          }
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "15",
+        "proceeds": "1800.00",
+        "basis": "1650.00",
+        "gain": "150.00",
+        "edges": [
+          {
+            "pool": "e1",
+            "qty": "15",
+            "cost": "1650.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1800.00",
+        "cost": "1800.00",
+        "acquired_at": "2026-08-02T00:00:00.000000Z"
+      },
+      {
+        "pool": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "5",
+        "cost": "550.00"
+      }
+    ],
+    "diagnostics": []
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "schema_version": "method_election/1",
+  "id": "elect:fifo-book",
+  "occurred_at": "2026-12-20T10:00:00.000000Z",
+  "source": "user",
+  "method": "fifo",
+  "from_period": "period:fy2027"
+}

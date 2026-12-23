@@ -2,7 +2,7 @@
 
 > Status: **draft for review** (2026-12-16). Captures the cost-basis engine model as settled in discussion. Written fresh: it doesn't build on v1 or on `redesign.md`. Items marked **Open** aren't decided.
 >
-> **Implemented so far** (`backend/cost-basis/crates/core`): the fold for `exchange/1` and the transfer kinds, and `lot_select/1`, with FIFO, LIFO, HIFO, AVG and Spec ID, the neutral planners, the diagnostics they raise, and output rounding. Checkpoints and resume, and `as_of` (§14). `period_definition/1`, checked but not yet used by anything (§13). Not yet: every other fact kind, elections and method changes, the chained `facts_hash`, look-ahead, the full graph output, and `known_as_of`.
+> **Implemented so far** (`backend/cost-basis/crates/core`): the fold for `exchange/1` and the transfer kinds, and `lot_select/1`, with FIFO, LIFO, HIFO, AVG and Spec ID, the neutral planners, the diagnostics they raise, and output rounding. Checkpoints and resume, and `as_of` (§14). `period_definition/1` (§13) and `method_election/1`, with method changes at a fiscal period's start (§8.3). Not yet: every other fact kind, `ReportingCurrency` and `FilingElection`, the chained `facts_hash`, look-ahead, the full graph output, and `known_as_of`.
 
 ## 1. What the engine is
 
@@ -111,7 +111,7 @@ Common fields of every fact: `id`, `schema_version` (the kind and its version, e
 | `Rebase { scope, delta, source: balance_diff \| declared }` | A balance change from a rebasing token. |
 | `Reorganization { from, outputs: [(asset, ratio, basis_fraction)], cash? }` | Split, reverse split, merger, token migration, spin-off, boot. |
 | `LotSelect { spend, selections: [(asset, origin, qty)] }` | A Spec ID choice for one spending fact (an `Exchange` or a `TransferOut`), per asset it spends. |
-| `MethodElection { scope, method, from_period }` | The method in force. |
+| `MethodElection { account?, asset?, method, from_period }` | The method in force from a fiscal period's start, for every scope matching `account` and `asset` (absent = any). |
 | `FilingElection { regime@version, period }` | Which regime book is the filing book. |
 | `ReportingCurrency { currency, from_period }` | An election, like the method. |
 | `PeriodDefinition { start, end, kind: fiscal \| custom }` | A fiscal or custom period: `[start, end)` in UTC instants, no time zone. Named by its fact ID. |
@@ -176,9 +176,10 @@ The engine is deployed separately from the services that write facts, so differe
 
 The engine owns the total order of facts. Callers never sort.
 
-1. `occurred_at`
-2. `source_sequence` (e.g. an exchange's fill sequence)
-3. fact ID
+1. `occurred_at`; for a `MethodElection`, its period's start
+2. elections before every other fact at the same time, so facts at a period's start already use the new method
+3. `source_sequence` (e.g. an exchange's fill sequence)
+4. fact ID
 
 **Causality overrides timestamps:** a linked `TransferIn` always sorts after its `TransferOut`, whatever the timestamps say (clocks differ between sources). The same holds for any linked pair.
 
@@ -260,7 +261,7 @@ A method is a **matcher** (which nodes, how much) plus a **coster** (what basis 
 - **A pool state chain per scope.** Each intake or disposal produces a new pool state, so the chain is append-only, and the latest state is the AVG checkpoint.
 - **C and Q are kept exactly**, and the average is never stored rounded.
 - **Q = 0** means the next intake starts a fresh state. C must be exactly 0 at that point (asserted).
-- **A holding period under AVG,** if a regime needs one, comes from FIFO tracking edges kept alongside the pool. Cost comes from the pool, dates from the edges.
+- **The pool tracks its origins, oldest first (FIFO tracking).** A spend takes quantity from the oldest origins first, each piece costing qty × C/Q: cost comes only from the average, origins and dates from the tracking. Σ part qty = Q always. Transfers and wraps out of a pool carry those origins, not a new one, so quantity keeps its origins and dates between scopes with different methods; a holding period under AVG, if a regime needs one, comes from the same tracking. The output shows one edge per pool state, however many origins a spend crossed.
 - **Open:** periodic (total) average as a second coster. Its results aren't final until the period closes.
 
 ### 8.2 Spec ID
@@ -277,16 +278,23 @@ A method is a **matcher** (which nodes, how much) plus a **coster** (what basis 
 
 ### 8.3 Method changes at a period boundary
 
+- **A `MethodElection` takes effect at the start of the fiscal period it names,** whenever it was written. Naming a custom period, or no period, is refused input.
+- **It covers every scope matching its `account` and `asset`** (absent = any). **The most specific election covering a scope wins:** account and asset, then asset, then account, then neither (the whole book), then the book's own method. Asset ranks above account because method rules usually follow the kind of asset. Specificity outranks time: an asset's election made in 2026 still wins over a whole-book election in 2028. An election stays until another for the same target replaces it; removing one is a `Retract`.
+- **Two elections for one target taking effect at one time** are refused input: any result would use a method nobody chose. `ledger` rejects the second when it's written.
+- **`book.method` is the method before any election.** A what-if with another method is a request without the election facts.
+- **Scopes convert when the election takes effect,** as an event named by the election:
+
 | Transition | Rule |
 |---|---|
 | between lot-based methods | nothing changes. Open nodes stay, and only the matcher changes |
-| lot-based → AVG | open nodes merge into the pool: Q = Σ qty, C = Σ cost |
-| AVG → lot-based | the pool's remainder is spent into per-origin remainders (planner decision) |
+| lot-based → AVG | open nodes merge into the pool: Q = Σ qty, C = Σ cost, keeping their origins (§8.1) |
+| AVG → lot-based | one node per origin the pool tracks, `{origin, event: election}`, costing C × q/Q exactly, with its origin's date and fold position |
 
 For AVG → lot-based:
-- **Neutral default:** a proportional split by origin. This is a neutral convention, **not** an industry standard.
-- **Regime options:** FIFO-tracked split (which has precedent: US average basis for mutual funds), or a single forwarded node.
+- **Neutral default:** one node per tracked origin, at the average cost. FIFO tracking decides which origins remain; it has precedent (US average basis for mutual funds). Proportional shrinking, where every spend shrinks every origin by the same share, is rejected: each spend would need a rounding allocation, and fragments of origins would never go away.
+- **Regime option:** a single forwarded node.
 - **Invariant:** Σ cost = pool C and Σ qty = pool Q, exactly, using whole base units.
+- **A scope holding nothing is dropped,** not converted: it starts with the new method when something enters.
 
 ## 9. Event semantics
 
@@ -388,8 +396,8 @@ Checkpoint { engine, book, cut, next position, open nodes and pools, blocked sco
 
 - **A checkpoint is a cut in time,** not a count of facts: it holds the state after folding every fact whose **effective time** is at or before `cut`. A fact's effective time is its `occurred_at`, except for a linked `TransferIn` placed after its `TransferOut` (§4), whose effective time is the out's. Effective times are in fold order, so a cut splits the fold in two, and `ledger` deals only in timestamps, never in the engine's order.
 - **The cut is the effective time of the last fact folded,** not the `as_of` asked for, so the same facts give the same checkpoint however the computation was split.
-- **It holds everything the fold carries forward:** open nodes and pools (exact), blocked scopes, quantity in transit between a linked out and its in, and the next fold position (it breaks FIFO ties, §8). It names the engine version and the book; any other engine version or book refuses it. It's derived data (R2), stored by `ledger` as it is; its JSON form is the `json` crate's, not a contract.
-- **Resuming needs** the checkpoint plus every fact after the cut, every `TransferLink` or `LotSelect` naming one of those, every fact those name (a link's other side, a selection's spend), and every `PeriodDefinition`: links and selections are read before the fold and may sit on either side of the cut. Facts given at or before the cut are read only as references, never folded again; sending all facts is also correct. `facts_to_resume` in the core is the executable definition.
+- **It holds everything the fold carries forward:** open nodes and pools (exact, with the origins each pool tracks), the elections in force, blocked scopes, quantity in transit between a linked out and its in, and the next fold position (it breaks FIFO ties, §8). It names the engine version and the book; any other engine version or book refuses it. It's derived data (R2), stored by `ledger` as it is; its JSON form is the `json` crate's, not a contract.
+- **Resuming needs** the checkpoint plus every fact after the cut, every `TransferLink` or `LotSelect` naming one of those, every fact those name (a link's other side, a selection's spend), and every `PeriodDefinition` and `MethodElection` (an election written before the cut may take effect after it): links and selections are read before the fold and may sit on either side of the cut. Facts given at or before the cut are read only as references, never folded again; sending all facts is also correct. `facts_to_resume` in the core is the executable definition.
 - **One checkpoint per computation,** at its end. Period-boundary checkpoints come from computing with `as_of` at the boundary, then resuming.
 - **Not yet:** `facts_hash`. It needs each fact's hash, so it arrives with the `c1` encoder and fact hashing (`ledger`'s encoding work). Until then a stale checkpoint is detected only by `ledger`'s own bookkeeping (§14.2).
 
@@ -426,7 +434,7 @@ For every book, every history and every split point *k*: `resume(checkpoint_k, f
 
 ```
 ComputeRequest {
-  book:        { elections | override, regime@version, reporting currency }
+  book:        { method before any election, regime@version, reporting currency }  // elections are facts
   facts:       [Fact]               // for the requested scopes / components
   scopes:      [Scope]?             // empty = all
   checkpoint:  Checkpoint?          // absent = start from zero (§14.1)
@@ -451,7 +459,7 @@ ComputeResult {
 
 Periods aren't an engine concept beyond `as_of` and time ranges. The reporter groups results by period.
 
-**Refused input.** Besides `unsupported_input` (§3.3), the engine refuses as a whole, with every problem listed, input it can't fold: a regime it doesn't have, a reporting currency without a scale, duplicate fact IDs, a fact naming an asset with no scale, a wrap or migration whose give and get are the same asset (carrying basis from a scope into itself has no meaning), or a quantity with more significant decimals than its asset's scale (§5; trailing zeros beyond the scale are accepted, since the value is still exact). `ledger` validates the same rules when facts are written, so a refusal means a bug or a scale change.
+**Refused input.** Besides `unsupported_input` (§3.3), the engine refuses as a whole, with every problem listed, input it can't fold: a regime it doesn't have, a reporting currency without a scale, duplicate fact IDs, a fact naming an asset with no scale, a wrap or migration whose give and get are the same asset (carrying basis from a scope into itself has no meaning), a quantity with more significant decimals than its asset's scale (§5; trailing zeros beyond the scale are accepted, since the value is still exact), a period that ends at or before its start, or a method election that names no fiscal period or shares its target and start with another (§8.3). `ledger` validates the same rules when facts are written, so a refusal means a bug or a scale change.
 
 ## 16. Output and rounding
 
@@ -533,6 +541,11 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
 | 48 | Periods are UTC instants with no time zone in the fact or the engine | a fiscal year is defined in local time, but converting once when the fact is written makes the period exactly its two instants: no time-zone database in the core (it would break purity), and no result that changes when a government changes its rules | local dates plus `tz` interpreted by the engine (non-deterministic across tz-database versions); keeping `tz` as an unread label (it can contradict the instants, and nothing checks it) |
 | 49 | A period is named by its fact ID; no separate `id` or display name | R1: references point at facts. A name is presentation, which belongs to `ledger` and the UI | an `id` field (a second identity to keep unique); a `name` field (the engine would never read it) |
 | 50 | Overlapping fiscal periods are a diagnostic at the later one, not a refusal | a correction (retract one, add another) can pass through an overlap; raising it only at the later one keeps every diagnostic independent of later facts, so resume = full holds | refusing the input (one bad period would stop every computation); raising it at both (the earlier one's output would change when the later one arrives) |
+| 51 | An AVG pool tracks its origins oldest first, and that is the neutral AVG → lot-based split | it keeps origins and dates through transfers and wraps between scopes with different methods, needs no rounding, and stays small; cost still comes only from the average | proportional shrinking (a rounding allocation per spend, fragments that never go away); untracked pools (no split by origin possible; a transfer out of a pool would invent a new origin) |
+| 52 | An election covers `account?` and `asset?`, and the most specific wins: account and asset, asset, account, book | one exchange can be AVG while the rest is FIFO; method rules usually follow the asset; one fixed precedence means no conflict between overlapping targets | whole book only (too coarse); per asset only; account above asset; the latest election wins (a broad election would silently undo a narrow one, or the reverse, depending on dates) |
+| 53 | An election takes effect at a fiscal period's start, sorting before every fact at that instant; its `occurred_at` is when it was written | facts at the boundary belong to the new period and so to the new method; writing an election ahead of time is normal | `occurred_at` as the effective time (it would conflate writing with effect); custom periods (method changes follow fiscal years; allowing them later is a loosening) |
+| 54 | Two elections for one target at one time, or one naming no fiscal period, are refused input | any result would use a method nobody chose; elections are rare and `ledger` can reject them at write time | a diagnostic that blocks the covered scopes (blocking a target covering scopes not yet created needs extra state) |
+| 55 | `book.method` is the method before any election; what-ifs omit the election facts | no override flag to keep in step with the facts; the caller already chooses which facts to send | an `override` field in the book |
 
 ## 20. Open questions
 
@@ -565,4 +578,4 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
   - AVG → lot-based conserves Q and C
 - **Differential tests** against any other implementation the engine replaces or is ported to.
 
-**In place** (`crates/core/tests/properties.rs`, over random histories with every method): determinism under any input order, the reporting currency's zero gain, quantity conservation per scope, cost conservation (open + realized = what came in), methods agreeing at one unit cost, rounded edges summing to the rounded basis, and HIFO blocking only after an unknown cost, Spec ID choosing FIFO's lots giving FIFO's result exactly (IDs included, entries in reverse order), the reporting currency's choice of lots changing no value, periods changing no realization, open node or other diagnostic, and **resume = full** (§14.5) for every method, with and without selections, over one to three chained cuts at any second (between a transfer's out and its in, and between a selection and its spend), given all facts or only `facts_to_resume`. Every golden vector is also resumed at each of its fact times, through the checkpoint's JSON form. The AVG → lot-based property waits for method changes.
+**In place** (`crates/core/tests/properties.rs`, over random histories with every method): determinism under any input order, the reporting currency's zero gain, quantity conservation per scope, cost conservation (open + realized = what came in), methods agreeing at one unit cost, rounded edges summing to the rounded basis, HIFO blocking only after an unknown cost, Spec ID choosing FIFO's lots giving FIFO's result exactly (IDs included, entries in reverse order), the reporting currency's choice of lots changing no value, periods changing no realization, open node or other diagnostic, method elections converting exactly (each origin's quantity and each scope's cost kept), electing the method in force changing nothing, conservation across elections, and **resume = full** (§14.5) for every method, with and without selections and elections, over one to three chained cuts at any second (between a transfer's out and its in, and between a selection and its spend), given all facts or only `facts_to_resume`. Every golden vector is also resumed at each of its fact times, through the checkpoint's JSON form.

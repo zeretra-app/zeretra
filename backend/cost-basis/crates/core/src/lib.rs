@@ -20,7 +20,8 @@ mod planner;
 mod selection;
 
 pub use checkpoint::{
-    Checkpoint, CheckpointLot, CheckpointPool, CheckpointTransit, TransitPart, facts_to_resume,
+    Checkpoint, CheckpointElection, CheckpointLot, CheckpointPool, CheckpointPoolPart,
+    CheckpointTransit, TransitPart, facts_to_resume,
 };
 pub use fact::{
     AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, Fact, FactId, PeriodKind,
@@ -49,16 +50,33 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     let links = order::links(&facts);
     let ordered = order::order(&facts, &links);
     let mut state = plan::State {
-        method: request.book.method,
+        book_method: request.book.method,
+        elections: BTreeMap::new(),
         reporting_currency: request.book.reporting_currency.clone(),
         scales: request.assets.clone(),
         holdings: BTreeMap::new(),
         blocked: BTreeSet::new(),
         transit: BTreeMap::new(),
     };
-    let selections = match request.book.method {
-        Method::SpecId => selection::selections(&facts, &request.assets),
-        _ => selection::Selections::default(),
+    // Selections matter wherever Spec ID can be in force: the book's method, or an election's.
+    let spec_id = request.book.method == Method::SpecId
+        || request.facts.iter().any(|f| {
+            matches!(
+                f.body,
+                Body::MethodElection {
+                    method: Method::SpecId,
+                    ..
+                }
+            )
+        })
+        || request
+            .checkpoint
+            .as_ref()
+            .is_some_and(|c| c.elections.iter().any(|e| e.method == Method::SpecId));
+    let selections = if spec_id {
+        selection::selections(&facts, &request.assets)
+    } else {
+        selection::Selections::default()
     };
     let periods = period::periods(&ordered);
     let ctx = planner::Ctx {
@@ -86,6 +104,20 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         cut = Some(at.clone());
         let seq = next_seq;
         next_seq += 1;
+        if let Body::MethodElection {
+            account,
+            asset,
+            method,
+            ..
+        } = &fact.body
+        {
+            let target = plan::Target {
+                account: account.clone(),
+                asset: asset.clone(),
+            };
+            plan::elect(&mut state, &fact.id, target, *method);
+            continue;
+        }
         let mut plan = planner::plan(&state, &ctx, fact);
         let raised = std::mem::take(&mut plan.diagnostics);
         match plan::apply(&mut state, &fact.id, seq, plan) {
@@ -203,6 +235,46 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
                     error(Some(&fact.id), "a period must end after it starts".into());
                 }
             }
+            Body::MethodElection { asset, .. } => {
+                if let Some(asset) = asset {
+                    check(asset, None);
+                }
+            }
+        }
+    }
+    // An election takes effect at a fiscal period's start; two for one target at one instant
+    // would leave the method nobody's choice (§8.3).
+    let mut elected = BTreeSet::new();
+    for fact in &request.facts {
+        let Body::MethodElection {
+            account,
+            asset,
+            from_period,
+            ..
+        } = &fact.body
+        else {
+            continue;
+        };
+        match facts.get(from_period).map(|f| &f.body) {
+            Some(Body::PeriodDefinition {
+                start,
+                kind: PeriodKind::Fiscal,
+                ..
+            }) => {
+                if !elected.insert((account, asset, start)) {
+                    error(
+                        Some(&fact.id),
+                        "two elections for one target take effect at one time".into(),
+                    );
+                }
+            }
+            Some(Body::PeriodDefinition { .. }) => {
+                error(
+                    Some(&fact.id),
+                    "an election must name a fiscal period".into(),
+                );
+            }
+            _ => error(Some(&fact.id), format!("{from_period} isn't a period")),
         }
     }
     if errors.is_empty() {

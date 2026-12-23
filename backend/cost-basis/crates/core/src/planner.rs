@@ -62,6 +62,7 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
                 plan.diagnostics.push(problem.clone());
             }
         }
+        Body::MethodElection { .. } => unreachable!("the core folds elections itself"),
     }
     plan
 }
@@ -107,7 +108,7 @@ fn pick(
     match state.holdings.get(scope) {
         Some(Holdings::Lots(lots)) => {
             let mut order: Vec<(&Lot, BigInt)> = lots.iter().map(|l| (l, l.qty.clone())).collect();
-            match state.method {
+            match state.method_of(scope) {
                 Method::Fifo => order.sort_by(|a, b| a.0.fifo_key().cmp(&b.0.fifo_key())),
                 Method::Lifo => order.sort_by(|a, b| b.0.fifo_key().cmp(&a.0.fifo_key())),
                 Method::Hifo => {
@@ -149,15 +150,21 @@ fn pick(
                 });
             }
         }
-        Some(Holdings::Pool(pool)) if pool.qty.is_positive() => {
-            let take = (&left).min(&pool.qty).clone();
-            left -= &take;
-            parts.push(Part {
-                source: Source::Pool,
-                qty: take,
-                origin: Origin::Fact(fact.id.clone()),
-                acquired_at: fact.occurred_at.clone(),
-            });
+        Some(Holdings::Pool(pool)) => {
+            // Cost is the average; which origins leave is FIFO tracking (§8.1).
+            for part in &pool.parts {
+                if left.is_zero() {
+                    break;
+                }
+                let take = (&left).min(&part.qty).clone();
+                left -= &take;
+                parts.push(Part {
+                    source: Source::Pool(part.origin.clone()),
+                    qty: take,
+                    origin: part.origin.clone(),
+                    acquired_at: part.acquired_at.clone(),
+                });
+            }
         }
         _ => {}
     }
@@ -288,23 +295,18 @@ fn route(scope: &Scope, parts: &[Part], segments: Vec<(BigInt, Route)>) -> Vec<S
     spends
 }
 
-/// Groups the `Pending` slices by origin (one group under AVG), allocates `target` arriving units
+/// Groups the `Pending` slices by origin (a pool's too: it tracks them), allocates `target` arriving units
 /// across the groups in proportion (or keeps the consumed quantities when `target` is `None`),
 /// and routes each group's slices with `to(group index)`. A group allocated nothing gives its
 /// cost to the group allocated the most. Returns the groups: origin, acquired_at, quantity.
 fn carry(
-    state: &State,
-    fact: &Fact,
     parts: &[Part],
     spends: &mut [Spend],
     target: Option<&BigInt>,
     to: impl Fn(usize) -> Route,
 ) -> Vec<(Origin, crate::fact::Timestamp, BigInt)> {
     let mut groups: BTreeMap<Origin, (crate::fact::Timestamp, BigInt)> = BTreeMap::new();
-    let key = |part: &Part| match state.method {
-        Method::Avg => (Origin::Fact(fact.id.clone()), fact.occurred_at.clone()),
-        _ => (part.origin.clone(), part.acquired_at.clone()),
-    };
+    let key = |part: &Part| (part.origin.clone(), part.acquired_at.clone());
     for (part, spend) in parts.iter().zip(spends.iter()) {
         let pending: BigInt = spend
             .slices
@@ -487,7 +489,7 @@ fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut 
         }
         Vec::new()
     } else {
-        carry(state, fact, &parts, &mut spends, Some(&get_net), |i| {
+        carry(&parts, &mut spends, Some(&get_net), |i| {
             Route::Into(vec![(first + i, BigInt::from(1))])
         })
     };
@@ -584,7 +586,7 @@ fn transfer_out(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &
         (vec![(qty.clone(), Route::Pending)], None)
     };
     let mut spends = route(&scope, &parts, segments);
-    let groups = carry(state, fact, &parts, &mut spends, target, Route::Transit);
+    let groups = carry(&parts, &mut spends, target, Route::Transit);
     plan.spends.extend(spends);
     plan.transit_out = Some(TransitOut::Groups {
         into: into.clone(),

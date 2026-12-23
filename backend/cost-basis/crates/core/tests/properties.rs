@@ -3,7 +3,7 @@
 //! method agreeing when all intakes share one unit cost, and rounded edges summing to the basis.
 
 use proptest::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use zeretra_cost_basis_core::{
     AccountId, Amount, AssetId, BigInt, BigRational, Body, Book, Checkpoint, ComputeRequest,
     ComputeResult, Decimal, DiagnosticKind, Exchange, ExchangeKind, Fact, FactId, Method,
@@ -284,6 +284,123 @@ fn periods(ops: usize) -> impl Strategy<Value = Vec<Fact>> {
             })
             .collect()
     })
+}
+
+/// Method elections, each from its own one-second fiscal period starting at a chosen second (so
+/// periods never overlap), for a random target, written at a random second: before or after its
+/// period starts, and on either side of a cut, since an election takes effect at its period's
+/// start, not when it was written. One per target and start.
+fn elections(ops: usize, methods: &'static [Method]) -> impl Strategy<Value = Vec<Fact>> {
+    let span = ops * 10 + 10;
+    let one = (
+        0..span,
+        0..span,
+        prop::option::of(0usize..2),
+        prop::option::of(any::<bool>()),
+        prop::sample::select(methods),
+    );
+    prop::collection::vec(one, 0..5).prop_map(move |picked| {
+        let mut out = Vec::new();
+        let mut periods = BTreeSet::new();
+        let mut targets = BTreeSet::new();
+        for (n, (start, written, acct, usd_asset, method)) in picked.into_iter().enumerate() {
+            if !targets.insert((acct, usd_asset, start)) {
+                continue;
+            }
+            let period = id(format!("p@{start}"));
+            if periods.insert(start) {
+                out.push(Fact {
+                    id: period.clone(),
+                    occurred_at: at(span),
+                    source: "test".into(),
+                    source_sequence: None,
+                    body: Body::PeriodDefinition {
+                        start: at(start),
+                        end: at(start + 1),
+                        kind: PeriodKind::Fiscal,
+                    },
+                });
+            }
+            out.push(election(n, acct, usd_asset, method, period, at(written)));
+        }
+        out
+    })
+}
+
+fn election(
+    n: usize,
+    acct: Option<usize>,
+    usd_asset: Option<bool>,
+    method: Method,
+    from_period: FactId,
+    written: Timestamp,
+) -> Fact {
+    Fact {
+        id: id(format!("e{n}")),
+        occurred_at: written,
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::MethodElection {
+            account: acct.map(account),
+            asset: usd_asset.map(|u| if u { usd() } else { xyz() }),
+            method,
+            from_period,
+        },
+    }
+}
+
+/// Half a second after second `i`: no generated fact falls there.
+fn half_after(i: usize) -> Timestamp {
+    Timestamp::parse(&at(i).as_str().replace(".000000Z", ".500000Z")).unwrap()
+}
+
+/// What a checkpoint holds per scope, origin by origin: quantity, and the scope's total cost.
+type Holdings = (
+    BTreeMap<(Scope, String), BigInt>,
+    BTreeMap<Scope, Option<BigRational>>,
+);
+
+fn holdings(c: &Checkpoint) -> Holdings {
+    let mut by_origin: BTreeMap<(Scope, String), BigInt> = BTreeMap::new();
+    let mut cost: BTreeMap<Scope, Option<BigRational>> = BTreeMap::new();
+    let mut add_cost = |scope: &Scope, c: &Option<BigRational>| {
+        let total = cost
+            .entry(scope.clone())
+            .or_insert_with(|| Some(BigRational::from_integer(0.into())));
+        *total = match (total.take(), c) {
+            (Some(t), Some(c)) => Some(t + c),
+            _ => None,
+        };
+    };
+    for l in &c.lots {
+        *by_origin
+            .entry((l.scope.clone(), format!("{:?}", l.id.origin)))
+            .or_insert_with(|| BigInt::from(0)) += &l.qty;
+        add_cost(&l.scope, &l.cost);
+    }
+    for p in &c.pools {
+        for part in &p.parts {
+            *by_origin
+                .entry((p.scope.clone(), format!("{:?}", part.origin)))
+                .or_insert_with(|| BigInt::from(0)) += &part.qty;
+        }
+        let parts: BigInt = p.parts.iter().map(|part| &part.qty).sum();
+        assert_eq!(parts, p.qty, "a pool's parts are the pool");
+        if !p.qty.is_zero_qty() {
+            add_cost(&p.scope, &p.cost);
+        }
+    }
+    (by_origin, cost)
+}
+
+trait ZeroQty {
+    fn is_zero_qty(&self) -> bool;
+}
+
+impl ZeroQty for BigInt {
+    fn is_zero_qty(&self) -> bool {
+        *self == BigInt::from(0)
+    }
 }
 
 fn run(method: Method, facts: Vec<Fact>) -> ComputeResult {
@@ -710,6 +827,124 @@ proptest! {
         let chosen = run(Method::SpecId, with);
         prop_assert!(chosen.diagnostics.is_empty(), "{:?}", chosen.diagnostics);
         prop_assert_eq!(values(chosen), values(run(Method::SpecId, facts(&ops))));
+    }
+
+    /// Elections keep resume = full (§14.5): with elections anywhere, for any targets and methods,
+    /// the pieces equal the whole, whichever side of a cut an election falls on.
+    #[test]
+    fn resume_equals_full_with_elections(
+        (ops, elections) in history(None, true, true)
+            .prop_flat_map(|ops| { let n = ops.len(); (Just(ops), elections(n, &METHODS)) }),
+        method in method(),
+        picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let mut all = facts(&ops);
+        all.extend(elections);
+        let full = run(method, all.clone());
+        prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &picks), minimal), full);
+    }
+
+    /// Changing method conserves quantity and cost (§8.3): every lot-based ↔ AVG conversion keeps
+    /// what each origin holds in each scope, and each scope's total cost, exactly.
+    #[test]
+    fn an_election_converts_exactly(
+        ops in history(None, true, true),
+        method in method(),
+        to in method(),
+        when in any::<prop::sample::Index>(),
+        acct in prop::option::of(0usize..2),
+        usd_asset in prop::option::of(any::<bool>()),
+    ) {
+        let instant = half_after(when.index(ops.len() * 10 + 10));
+        let period = Fact {
+            id: id("p".into()),
+            occurred_at: at(0),
+            source: "test".into(),
+            source_sequence: None,
+            body: Body::PeriodDefinition {
+                start: instant.clone(),
+                end: half_after(ops.len() * 10 + 20),
+                kind: PeriodKind::Fiscal,
+            },
+        };
+        let checkpoint_at = |with_election: bool| {
+            let mut all = facts(&ops);
+            all.push(period.clone());
+            if with_election {
+                all.push(election(0, acct, usd_asset, to, id("p".into()), at(0)));
+            }
+            let mut req = request(method, all);
+            req.as_of = Some(instant.clone());
+            compute(&req).expect("valid").checkpoint
+        };
+        prop_assert_eq!(holdings(&checkpoint_at(true)), holdings(&checkpoint_at(false)));
+    }
+
+    /// An election of the method already in force changes no output.
+    #[test]
+    fn electing_the_method_in_force_changes_nothing(
+        ops in history(None, true, true),
+        method in method(),
+        when in any::<prop::sample::Index>(),
+    ) {
+        let start = when.index(ops.len() * 10 + 10);
+        let mut all = facts(&ops);
+        all.push(Fact {
+            id: id("p".into()),
+            occurred_at: at(0),
+            source: "test".into(),
+            source_sequence: None,
+            body: Body::PeriodDefinition {
+                start: at(start),
+                end: at(start + 1),
+                kind: PeriodKind::Fiscal,
+            },
+        });
+        all.push(election(0, None, None, method, id("p".into()), at(0)));
+        let with = run(method, all);
+        let without = run(method, facts(&ops));
+        prop_assert_eq!(
+            (with.realizations, with.open, with.diagnostics),
+            (without.realizations, without.open, without.diagnostics)
+        );
+    }
+
+    /// Conservation holds across method changes: quantity per scope, and with every cost known,
+    /// open plus realized cost equals what came in.
+    #[test]
+    fn conservation_holds_across_elections(
+        (ops, elections) in history(None, false, true)
+            .prop_map(feasible)
+            .prop_flat_map(|ops| { let n = ops.len(); (Just(ops), elections(n, &AUTOMATIC)) }),
+        method in automatic(),
+    ) {
+        let mut all = facts(&ops);
+        all.extend(elections);
+        let result = run(method, all);
+        prop_assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let mut open: BTreeMap<Scope, i128> = BTreeMap::new();
+        for o in &result.open {
+            *open.entry(o.scope.clone()).or_default() += i128::try_from(&o.qty).unwrap();
+        }
+        for (scope, expected) in balances(&ops) {
+            prop_assert_eq!(open.get(&scope).copied().unwrap_or(0), expected, "{:?}", scope);
+        }
+        let mut came_in = BigRational::from_integer(0.into());
+        for op in &ops {
+            let c = match *op {
+                Op::Fund { cents, .. } => cents,
+                Op::Buy { units, cents_each, .. } | Op::Sell { units, cents_each, .. } => {
+                    units * cents_each
+                }
+                _ => 0,
+            };
+            came_in += BigRational::new(c.into(), 100.into());
+        }
+        let open: BigRational = result.open.iter().map(|o| o.cost.clone().unwrap().exact).sum();
+        let realized: BigRational =
+            result.realizations.iter().map(|r| r.basis.clone().unwrap().exact).sum();
+        prop_assert_eq!(open + realized, came_in);
     }
 
     /// Periods change no holding (§13): with any periods added, realizations, open nodes and every

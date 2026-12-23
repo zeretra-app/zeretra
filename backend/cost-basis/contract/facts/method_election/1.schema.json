@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:method_election:1",
+  "title": "method_election/1",
+  "description": "The method in force from the start of a fiscal period, for every scope matching account and asset (docs/cost-basis-model.md \u00a78.3). The most specific election covering a scope wins: account and asset, then asset, then account, then neither (the whole book). Two elections for one target taking effect at one time make the input refused.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "method_election/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When the election was made. It takes effect at its period's start, not here.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "account": {
+      "description": "Absent: every account.",
+      "$ref": "urn:zeretra:facts:common#/$defs/account"
+    },
+    "asset": {
+      "description": "Absent: every asset.",
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "method": {
+      "enum": [
+        "fifo",
+        "lifo",
+        "hifo",
+        "avg",
+        "spec_id"
+      ]
+    },
+    "from_period": {
+      "description": "A fiscal period_definition's fact ID; the election takes effect at its start.",
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "method",
+    "from_period"
+  ],
+  "additionalProperties": false
+}

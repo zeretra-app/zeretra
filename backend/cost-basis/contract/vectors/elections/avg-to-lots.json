@@ -1,0 +1,223 @@
+{
+  "description": "Electing a lot-based method for a pooled asset splits the pool into one lot per origin it tracks (oldest first under AVG), each costing C \u00d7 q/Q, keeping its origin's date. \u03a3 qty = Q and \u03a3 cost = C exactly.",
+  "book": {
+    "method": "avg",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "2300.00"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p-h2",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-07-01T00:00:00.000000Z",
+      "end": "2027-01-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "1000.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-02-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "1300.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-03-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "700.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "method_election/1",
+      "id": "e1",
+      "occurred_at": "2026-06-10T00:00:00.000000Z",
+      "source": "user",
+      "method": "fifo",
+      "from_period": "p-h2",
+      "asset": "XYZ"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f4",
+      "occurred_at": "2026-08-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "6"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "900.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1000.00",
+        "proceeds": "1000.00",
+        "basis": "1000.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "pool": "f0",
+            "qty": "1000.00",
+            "cost": "1000.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1300.00",
+        "proceeds": "1300.00",
+        "basis": "1300.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "pool": "f1",
+            "qty": "1300.00",
+            "cost": "1300.00"
+          }
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "5",
+        "proceeds": "700.00",
+        "basis": "575.00",
+        "gain": "125.00",
+        "edges": [
+          {
+            "pool": "f2",
+            "qty": "5",
+            "cost": "575.00"
+          }
+        ]
+      },
+      {
+        "event": "f4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "6",
+        "proceeds": "900.00",
+        "basis": "690.00",
+        "gain": "210.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1",
+              "event": "e1"
+            },
+            "qty": "5",
+            "cost": "575.00"
+          },
+          {
+            "node": {
+              "origin": "f2",
+              "event": "e1"
+            },
+            "qty": "1",
+            "cost": "115.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "pool": "f4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "1600.00",
+        "cost": "1600.00"
+      },
+      {
+        "node": {
+          "origin": "f2",
+          "event": "f4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "9",
+        "cost": "1035.00",
+        "acquired_at": "2026-02-02T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": []
+  }
+}
