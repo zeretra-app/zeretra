@@ -1,0 +1,157 @@
+{
+  "description": "A retracted trade counts as if it had never been recorded, even though the retraction was written after every later fact: the sale takes the next lot.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "300.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "1"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "120.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "1"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "1"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "150.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "retract/1",
+      "id": "r1",
+      "occurred_at": "2026-01-10T00:00:00.000000Z",
+      "source": "user",
+      "fact": "f1",
+      "reason": "imported twice"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "120.00",
+        "proceeds": "120.00",
+        "basis": "120.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "120.00",
+            "cost": "120.00"
+          }
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "1",
+        "proceeds": "150.00",
+        "basis": "120.00",
+        "gain": "30.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f2"
+            },
+            "qty": "1",
+            "cost": "120.00"
+          }
+        ]
+      }
+    ],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "180.00",
+        "cost": "180.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "150.00",
+        "cost": "150.00",
+        "acquired_at": "2026-01-04T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": []
+  }
+}

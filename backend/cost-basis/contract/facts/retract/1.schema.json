@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:retract:1",
+  "title": "retract/1",
+  "description": "Withdraws a fact (docs/cost-basis-model.md §3.4): it counts as if it had never been recorded, and stays in the history. A fact counts unless a retraction that counts names it, so retracting a retraction brings its fact back. A retraction's effect doesn't depend on when it was made. Naming an unknown fact, or retractions naming each other in a cycle, make the input refused.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "retract/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "description": "When the retraction was made. It doesn't place the retraction in the fold: a withdrawn fact is withdrawn at every time.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "fact": {
+      "description": "The ID of the fact withdrawn: any kind, a retraction included.",
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "reason": {
+      "description": "Why, for people. The engine doesn't read it.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "fact",
+    "reason"
+  ],
+  "additionalProperties": false
+}

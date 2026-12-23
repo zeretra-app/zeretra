@@ -1,0 +1,60 @@
+{
+  "description": "A withdrawn fact's content is never checked, so withdrawing a fact the engine would refuse (here, an unknown asset) and entering it again corrects it.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "UDS",
+      "qty": "100.00"
+    },
+    {
+      "schema_version": "retract/1",
+      "id": "r1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "user",
+      "fact": "f0",
+      "reason": "typo in the asset"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f1",
+      "occurred_at": "2026-01-01T01:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "100.00"
+    }
+  ],
+  "expected": {
+    "realizations": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "qty": "100.00",
+        "cost": "100.00",
+        "acquired_at": "2026-01-01T01:00:00.000000Z"
+      }
+    ],
+    "diagnostics": []
+  }
+}

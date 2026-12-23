@@ -229,6 +229,13 @@ pub enum Body {
         method: Method,
         from_period: FactId,
     },
+    /// Withdraws `fact` from the books: it counts as if it had never been recorded, unless this
+    /// retraction is itself withdrawn (`retract/1`, §3.4). `reason` is for people; the engine
+    /// doesn't read it.
+    Retract {
+        fact: FactId,
+        reason: String,
+    },
 }
 
 /// One entry of a Spec ID choice: take `qty` of `asset` from the nodes of `origin`.
@@ -260,6 +267,7 @@ impl Fact {
             Body::LotSelect { .. } => "lot_select/1",
             Body::PeriodDefinition { .. } => "period_definition/1",
             Body::MethodElection { .. } => "method_election/1",
+            Body::Retract { .. } => "retract/1",
         }
     }
 }

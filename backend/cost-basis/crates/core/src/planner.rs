@@ -63,6 +63,7 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
             }
         }
         Body::MethodElection { .. } => unreachable!("the core folds elections itself"),
+        Body::Retract { .. } => unreachable!("retractions are resolved before the fold"),
     }
     plan
 }

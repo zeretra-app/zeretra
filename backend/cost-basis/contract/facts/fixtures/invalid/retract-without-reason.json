@@ -1,0 +1,7 @@
+{
+  "schema_version": "retract/1",
+  "id": "retract:trade-42",
+  "occurred_at": "2026-12-20T10:00:00.000000Z",
+  "source": "user",
+  "fact": "binance:trade:42"
+}

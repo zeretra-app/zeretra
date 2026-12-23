@@ -2,7 +2,7 @@
 
 > Status: **draft for review** (2026-12-16). Captures the cost-basis engine model as settled in discussion. Written fresh: it doesn't build on v1 or on `redesign.md`. Items marked **Open** aren't decided.
 >
-> **Implemented so far** (`backend/cost-basis/crates/core`): the fold for `exchange/1` and the transfer kinds, and `lot_select/1`, with FIFO, LIFO, HIFO, AVG and Spec ID, the neutral planners, the diagnostics they raise, and output rounding. Checkpoints and resume, and `as_of` (§14). `period_definition/1` (§13) and `method_election/1`, with method changes at a fiscal period's start (§8.3). Not yet: every other fact kind, `ReportingCurrency` and `FilingElection`, the chained `facts_hash`, look-ahead, the full graph output, and `known_as_of`.
+> **Implemented so far** (`backend/cost-basis/crates/core`): the fold for `exchange/1` and the transfer kinds, and `lot_select/1`, with FIFO, LIFO, HIFO, AVG and Spec ID, the neutral planners, the diagnostics they raise, and output rounding. Checkpoints and resume, and `as_of` (§14). `period_definition/1` (§13) and `method_election/1`, with method changes at a fiscal period's start (§8.3). `retract/1` (§3.4). Not yet: every other fact kind, `ReportingCurrency` and `FilingElection`, the chained `facts_hash`, look-ahead, the full graph output, and `known_as_of`.
 
 ## 1. What the engine is
 
@@ -170,6 +170,16 @@ The engine is deployed separately from the services that write facts, so differe
 4. **The engine is strict anyway,** as a backstop for what the static rule can't cover (an engine rolled back more than one release, a deployment that skipped a release). It checks the bundle's manifest **before reading it**, and every fact while parsing. An unknown kind, a newer version, or an unknown field in a known version makes the whole result `unsupported_input`, with **no output at all**. A partial result built from facts the engine doesn't fully understand is never produced.
 5. **Lenient readers** (the web app, displays) may ignore what they don't know. The engine never does: an unknown field can change the money.
 
+### 3.4 Retraction
+
+- **A fact counts unless a `Retract` that counts names it.** Retracting a retraction brings its fact back, and that's how a correction is undone. A fact named by two retractions stays withdrawn until both are.
+- **A withdrawn fact counts as if it had never been recorded,** at every time. A retraction's `occurred_at` is when it was written, not when it takes effect. A retraction isn't folded and takes no fold position, so the result is exactly the one without the withdrawn facts and the retractions. What the change means for resuming is in §14.2.
+- **A withdrawn fact is never checked,** only parsed. This is how a fact the engine would refuse (§15), such as one naming an unknown asset, is corrected in an append-only history: withdraw it and write it again. A fact that doesn't parse can't be stored in the first place: `ledger` rejects it when it's written.
+- **What names a withdrawn fact finds it absent.** A link to a withdrawn transfer gets `invalid_link`, and a selection for a withdrawn spend gets `invalid_selection`. An election naming a withdrawn period has no effect and gets `invalid_election` (§8.3). A correction made in steps (withdraw a period, define a new one, elect again) never stops the book on the way. Naming an ID that was never recorded is still refused, as before.
+- **Refused input:** a counting retraction naming an ID that was never recorded, or retractions whose standing depends on themselves through a cycle (A retracts B, B retracts A). A counting retraction from outside the cycle decides it, so that input is accepted. A withdrawn retraction is never checked either, so a retraction with a typo is fixed by retracting it.
+- **`reason`** is for people. The engine doesn't read it.
+- **Not yet:** `Dismiss`, which needs closed periods (§13).
+
 
 
 ## 4. Ordering
@@ -278,7 +288,7 @@ A method is a **matcher** (which nodes, how much) plus a **coster** (what basis 
 
 ### 8.3 Method changes at a period boundary
 
-- **A `MethodElection` takes effect at the start of the fiscal period it names,** whenever it was written. Naming a custom period, or no period, is refused input.
+- **A `MethodElection` takes effect at the start of the fiscal period it names,** whenever it was written. Naming a custom period, or no period, is refused input. If its period is withdrawn (§3.4), the election has no effect and gets `invalid_election` at itself, sorted at its own `occurred_at`.
 - **It covers every scope matching its `account` and `asset`** (absent = any). **The most specific election covering a scope wins:** account and asset, then asset, then account, then neither (the whole book), then the book's own method. Asset ranks above account because method rules usually follow the kind of asset. Specificity outranks time: an asset's election made in 2026 still wins over a whole-book election in 2028. An election stays until another for the same target replaces it; removing one is a `Retract`.
 - **Two elections for one target taking effect at one time** are refused input: any result would use a method nobody chose. `ledger` rejects the second when it's written.
 - **`book.method` is the method before any election.** A what-if with another method is a request without the election facts.
@@ -360,6 +370,7 @@ The engine finds problems and explains them. The data layer and UI decide how to
 | `blocked_upstream` | error | **blocks** a scope fed by a blocked one: a linked transfer or carry-over exchange out of it |
 | `regime_violation` | error | a bug in the regime |
 | `overlapping_periods` | error | a fiscal `PeriodDefinition` overlapping one that sorts before it, raised at the later one. Non-blocking: nothing reads periods yet |
+| `invalid_election` | error | a `MethodElection` naming a withdrawn period (§3.4). It has no effect. Non-blocking |
 
 **HIFO caveat:** unknown costs make HIFO's choice of nodes uncertain, so in a HIFO book an unknown cost **blocks** later matching in that scope. A spend that takes everything open needs no choice, so it doesn't block.
 
@@ -397,7 +408,7 @@ Checkpoint { engine, book, cut, next position, open nodes and pools, blocked sco
 - **A checkpoint is a cut in time,** not a count of facts: it holds the state after folding every fact whose **effective time** is at or before `cut`. A fact's effective time is its `occurred_at`, except for a linked `TransferIn` placed after its `TransferOut` (§4), whose effective time is the out's. Effective times are in fold order, so a cut splits the fold in two, and `ledger` deals only in timestamps, never in the engine's order.
 - **The cut is the effective time of the last fact folded,** not the `as_of` asked for, so the same facts give the same checkpoint however the computation was split.
 - **It holds everything the fold carries forward:** open nodes and pools (exact, with the origins each pool tracks), the elections in force, blocked scopes, quantity in transit between a linked out and its in, and the next fold position (it breaks FIFO ties, §8). It names the engine version and the book; any other engine version or book refuses it. It's derived data (R2), stored by `ledger` as it is; its JSON form is the `json` crate's, not a contract.
-- **Resuming needs** the checkpoint plus every fact after the cut, every `TransferLink` or `LotSelect` naming one of those, every fact those name (a link's other side, a selection's spend), and every `PeriodDefinition` and `MethodElection` (an election written before the cut may take effect after it): links and selections are read before the fold and may sit on either side of the cut. Facts given at or before the cut are read only as references, never folded again; sending all facts is also correct. `facts_to_resume` in the core is the executable definition.
+- **Resuming needs** the checkpoint plus every fact after the cut, every `PeriodDefinition` and `MethodElection` (an election written before the cut may take effect after it), every `TransferLink`, `LotSelect` or `Retract` naming one of those, and every fact those name (a link's other side, a selection's spend, a retraction's target), closed under both. Links, selections and retractions are read before the fold and may sit on either side of the cut. A retraction that names only a fact folded before the cut has nothing left to change in a resume. Facts given at or before the cut are read only as references, never folded again; sending all facts is also correct. `facts_to_resume` in the core is the executable definition.
 - **One checkpoint per computation,** at its end. Period-boundary checkpoints come from computing with `as_of` at the boundary, then resuming.
 - **Not yet:** `facts_hash`. It needs each fact's hash, so it arrives with the `c1` encoder and fact hashing (`ledger`'s encoding work). Until then a stale checkpoint is detected only by `ledger`'s own bookkeeping (§14.2).
 
@@ -408,7 +419,7 @@ Let W be the regime's look-ahead window (0 for the core book).
 | Change | Resume from |
 |---|---|
 | append | the latest checkpoint cut **before** (new fact − W): a fact at exactly the cut's time may sort after facts already folded |
-| backdated fact, or `Retract`, at X | the latest checkpoint cut before X − W |
+| backdated fact, or `Retract` of a fact at X (at whatever time the retraction is written; for a retracted retraction, X is the fact it brings back) | the latest checkpoint cut before X − W |
 | a fact named by earlier links or selections (an out, an in, a spend arriving after what names it) | the latest checkpoint cut before the earliest of it and the facts naming it, minus W: their diagnostics sit at their own positions |
 | an election effective at D | the checkpoint before D − W |
 | a price override | the valued event or time, minus W |
@@ -459,7 +470,7 @@ ComputeResult {
 
 Periods aren't an engine concept beyond `as_of` and time ranges. The reporter groups results by period.
 
-**Refused input.** Besides `unsupported_input` (§3.3), the engine refuses as a whole, with every problem listed, input it can't fold: a regime it doesn't have, a reporting currency without a scale, duplicate fact IDs, a fact naming an asset with no scale, a wrap or migration whose give and get are the same asset (carrying basis from a scope into itself has no meaning), a quantity with more significant decimals than its asset's scale (§5; trailing zeros beyond the scale are accepted, since the value is still exact), a period that ends at or before its start, or a method election that names no fiscal period or shares its target and start with another (§8.3). `ledger` validates the same rules when facts are written, so a refusal means a bug or a scale change.
+**Refused input.** Besides `unsupported_input` (§3.3), the engine refuses as a whole, with every problem listed, input it can't fold: a regime it doesn't have, a reporting currency without a scale, duplicate fact IDs, a fact naming an asset with no scale, a wrap or migration whose give and get are the same asset (carrying basis from a scope into itself has no meaning), a quantity with more significant decimals than its asset's scale (§5; trailing zeros beyond the scale are accepted, since the value is still exact), a period that ends at or before its start, a method election that names no fiscal period or shares its target and start with another (§8.3), a counting retraction naming an ID never recorded, or retractions in a cycle (§3.4). These rules apply only to facts that count: a withdrawn fact is never checked. `ledger` validates the same rules when facts are written, so a refusal means a bug or a scale change.
 
 ## 16. Output and rounding
 
@@ -546,6 +557,11 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
 | 53 | An election takes effect at a fiscal period's start, sorting before every fact at that instant; its `occurred_at` is when it was written | facts at the boundary belong to the new period and so to the new method; writing an election ahead of time is normal | `occurred_at` as the effective time (it would conflate writing with effect); custom periods (method changes follow fiscal years; allowing them later is a loosening) |
 | 54 | Two elections for one target at one time, or one naming no fiscal period, are refused input | any result would use a method nobody chose; elections are rare and `ledger` can reject them at write time | a diagnostic that blocks the covered scopes (blocking a target covering scopes not yet created needs extra state) |
 | 55 | `book.method` is the method before any election; what-ifs omit the election facts | no override flag to keep in step with the facts; the caller already chooses which facts to send | an `override` field in the book |
+| 56 | Retracting a retraction brings its fact back; a cycle is refused unless a counting retraction outside it decides it | undo is needed anyway (reopening a period is a retraction of its close, §13), and re-entering a fact under a new ID would rename every node it created | refusing retractions of retractions; the latest retraction winning (needs an order over retractions, which naming one gives explicitly) |
+| 57 | A withdrawn fact is withdrawn at every time; a retraction isn't folded, and its `occurred_at` is when it was written | a correction says the fact was never true, not that it stopped being true; the time something was learned is `recorded_at`'s job (`known_as_of`, §15); withdrawal = leaving out is then exact, and provable | withdrawal from the retraction's `occurred_at` (an error the user removed would stay in every earlier `as_of`, and time would mean two things) |
+| 58 | Withdrawn facts aren't checked | in an append-only history, withdrawing is the only way to remove a fact; if it were still checked, a fact the engine refuses would refuse every computation forever | checking every fact; a separate "quarantine" kind |
+| 59 | What names a withdrawn fact finds it absent; an election on a withdrawn period is inert, with `invalid_election` | the same rule as links and selections; a correction made in steps never stops the book | refusing the input (one withdrawal stops every number until its dependents are also corrected); withdrawing dependents automatically (implicit, and it hides what changed) |
+| 60 | A counting retraction naming an ID never recorded is refused input | such an ID is a bug, and `ledger` checks it when the retraction is written; a silent no-op would hide a correction that never happened; a typo is fixed by retracting the retraction | ignoring it; a diagnostic (there's nothing in the books to attach it to) |
 
 ## 20. Open questions
 
@@ -578,4 +594,4 @@ Periods aren't an engine concept beyond `as_of` and time ranges. The reporter gr
   - AVG → lot-based conserves Q and C
 - **Differential tests** against any other implementation the engine replaces or is ported to.
 
-**In place** (`crates/core/tests/properties.rs`, over random histories with every method): determinism under any input order, the reporting currency's zero gain, quantity conservation per scope, cost conservation (open + realized = what came in), methods agreeing at one unit cost, rounded edges summing to the rounded basis, HIFO blocking only after an unknown cost, Spec ID choosing FIFO's lots giving FIFO's result exactly (IDs included, entries in reverse order), the reporting currency's choice of lots changing no value, periods changing no realization, open node or other diagnostic, method elections converting exactly (each origin's quantity and each scope's cost kept), electing the method in force changing nothing, conservation across elections, and **resume = full** (§14.5) for every method, with and without selections and elections, over one to three chained cuts at any second (between a transfer's out and its in, and between a selection and its spend), given all facts or only `facts_to_resume`. Every golden vector is also resumed at each of its fact times, through the checkpoint's JSON form.
+**In place** (`crates/core/tests/properties.rs`, over random histories with every method): determinism under any input order, the reporting currency's zero gain, quantity conservation per scope, cost conservation (open + realized = what came in), methods agreeing at one unit cost, rounded edges summing to the rounded basis, HIFO blocking only after an unknown cost, Spec ID choosing FIFO's lots giving FIFO's result exactly (IDs included, entries in reverse order), the reporting currency's choice of lots changing no value, periods changing no realization, open node or other diagnostic, method elections converting exactly (each origin's quantity and each scope's cost kept), electing the method in force changing nothing, conservation across elections, withdrawing by retraction chains (undo included) being exactly leaving the withdrawn facts out, a withdrawn period leaving its elections inert and nothing else, and **resume = full** (§14.5) for every method, with and without selections, elections and retractions (written on either side of a cut), over one to three chained cuts at any second (between a transfer's out and its in, and between a selection and its spend), given all facts or only `facts_to_resume`. Every golden vector is also resumed at each of its fact times, through the checkpoint's JSON form.

@@ -1,0 +1,8 @@
+{
+  "schema_version": "retract/1",
+  "id": "retract:undo-trade-42",
+  "occurred_at": "2026-12-20T10:00:00.000000Z",
+  "source": "user",
+  "fact": "retract:trade-42",
+  "reason": "it wasn't a duplicate"
+}

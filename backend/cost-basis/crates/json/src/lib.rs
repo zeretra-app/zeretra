@@ -41,6 +41,7 @@ pub const KINDS: &[&str] = &[
     "lot_select/1",
     "period_definition/1",
     "method_election/1",
+    "retract/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -75,6 +76,9 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "method_election/1" => serde_json::from_value::<MethodElectionV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "retract/1" => serde_json::from_value::<RetractV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -398,6 +402,36 @@ impl MethodElectionV1 {
             method: method(&self.method)
                 .ok_or_else(|| FactError::Invalid(format!("unknown method {:?}", self.method)))?,
             from_period: fact_id("from_period", self.from_period)?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetractV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    fact: String,
+    reason: String,
+}
+
+impl RetractV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        bounded("reason", &self.reason, 2048)?;
+        let body = Body::Retract {
+            fact: fact_id("fact", self.fact)?,
+            reason: self.reason,
         };
         Common {
             schema_version: self.schema_version,

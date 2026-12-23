@@ -17,6 +17,7 @@ mod output;
 mod period;
 mod plan;
 mod planner;
+mod retract;
 mod selection;
 
 pub use checkpoint::{
@@ -60,13 +61,14 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     };
     // Selections matter wherever Spec ID can be in force: the book's method, or an election's.
     let spec_id = request.book.method == Method::SpecId
-        || request.facts.iter().any(|f| {
+        || facts.values().any(|f| {
             matches!(
-                f.body,
+                &f.body,
                 Body::MethodElection {
                     method: Method::SpecId,
+                    from_period,
                     ..
-                }
+                } if facts.contains_key(from_period)
             )
         })
         || request
@@ -108,9 +110,20 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
             account,
             asset,
             method,
-            ..
+            from_period,
         } = &fact.body
         {
+            if !facts.contains_key(from_period) {
+                // Its period was withdrawn: the election has no effect (§8.3).
+                diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::InvalidElection,
+                    severity: Severity::Error,
+                    at: fact.id.clone(),
+                    scope: None,
+                    qty: None,
+                });
+                continue;
+            }
             let target = plan::Target {
                 account: account.clone(),
                 asset: asset.clone(),
@@ -147,8 +160,10 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     ))
 }
 
-/// Checks what the fold relies on: a known regime, unique fact IDs, every asset known, every
-/// quantity representable in its asset's scale (§5), and carry-over exchanges that change asset.
+/// Checks what the fold relies on: a known regime, unique fact IDs, retractions that resolve, and
+/// for every fact that counts: every asset known, every quantity representable in its asset's
+/// scale (§5), carry-over exchanges that change asset, and elections naming fiscal periods.
+/// Returns the facts that count, without the retractions: a withdrawn fact is never read again.
 fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<InputError>> {
     let mut errors = Vec::new();
     let mut error = |at: Option<&FactId>, message: String| {
@@ -184,10 +199,26 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
             error(None, "as_of is before the checkpoint's cut".into());
         }
     }
-    let mut facts = BTreeMap::new();
+    let mut all = BTreeMap::new();
     for fact in &request.facts {
-        if facts.insert(&fact.id, fact).is_some() {
+        if all.insert(&fact.id, fact).is_some() {
             error(Some(&fact.id), "duplicate fact ID".into());
+        }
+    }
+    // Retractions first: a withdrawn fact's content is never checked, so withdrawing it is how a
+    // fact the engine refuses is corrected (§3.4).
+    let retractions = retract::resolve(&all);
+    for id in &retractions.cyclic {
+        error(
+            Some(id),
+            "the retraction's standing depends on itself through a cycle".into(),
+        );
+    }
+    let counts =
+        |id: &FactId| !retractions.withdrawn.contains(id) && !retractions.cyclic.contains(id);
+    for fact in &request.facts {
+        if !counts(&fact.id) {
+            continue;
         }
         let mut check = |asset: &AssetId, qty: Option<&Decimal>| match request.assets.get(asset) {
             None => error(Some(&fact.id), format!("unknown asset {asset}")),
@@ -240,12 +271,17 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
                     check(asset, None);
                 }
             }
+            Body::Retract { fact: target, .. } => {
+                if !all.contains_key(target) {
+                    error(Some(&fact.id), format!("{target} isn't a fact"));
+                }
+            }
         }
     }
     // An election takes effect at a fiscal period's start; two for one target at one instant
     // would leave the method nobody's choice (§8.3).
     let mut elected = BTreeSet::new();
-    for fact in &request.facts {
+    for fact in all.values().filter(|f| counts(&f.id)) {
         let Body::MethodElection {
             account,
             asset,
@@ -255,7 +291,10 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
         else {
             continue;
         };
-        match facts.get(from_period).map(|f| &f.body) {
+        if all.contains_key(from_period) && !counts(from_period) {
+            continue; // its period was withdrawn: inert, a diagnostic in the fold
+        }
+        match all.get(from_period).map(|f| &f.body) {
             Some(Body::PeriodDefinition {
                 start,
                 kind: PeriodKind::Fiscal,
@@ -278,7 +317,10 @@ fn validate(request: &ComputeRequest) -> Result<BTreeMap<&FactId, &Fact>, Vec<In
         }
     }
     if errors.is_empty() {
-        Ok(facts)
+        Ok(all
+            .into_iter()
+            .filter(|(id, f)| counts(id) && !matches!(f.body, Body::Retract { .. }))
+            .collect())
     } else {
         Err(errors)
     }

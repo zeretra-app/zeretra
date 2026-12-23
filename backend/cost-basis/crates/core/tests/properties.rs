@@ -349,6 +349,60 @@ fn election(
     }
 }
 
+/// Retraction chains (§3.4): each pick withdraws a fact by a chain of 1 to 3 retractions, each
+/// naming the one before (so an even chain brings the fact back), written at a random second.
+/// Periods aren't picked: withdrawing one makes its elections inert, which removing it wouldn't.
+/// Returns the retractions and the facts they withdraw: those with an odd chain.
+fn retractions(
+    facts: &[Fact],
+    picks: &[(prop::sample::Index, usize, usize)],
+) -> (Vec<Fact>, BTreeSet<FactId>) {
+    let candidates: Vec<&Fact> = facts
+        .iter()
+        .filter(|f| !matches!(f.body, Body::PeriodDefinition { .. }))
+        .collect();
+    let mut out = Vec::new();
+    let mut withdrawn = BTreeSet::new();
+    if candidates.is_empty() {
+        return (out, withdrawn);
+    }
+    for (n, (pick, depth, written)) in picks.iter().enumerate() {
+        let target = &candidates[pick.index(candidates.len())].id;
+        let mut named = target.clone();
+        for k in 0..*depth {
+            let r = retract(&format!("r{n}.{k}"), &named, at(*written));
+            named = r.id.clone();
+            out.push(r);
+        }
+        if depth % 2 == 1 {
+            withdrawn.insert(target.clone());
+        }
+    }
+    (out, withdrawn)
+}
+
+fn retract(name: &str, target: &FactId, written: Timestamp) -> Fact {
+    Fact {
+        id: id(name.into()),
+        occurred_at: written,
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::Retract {
+            fact: target.clone(),
+            reason: "test".into(),
+        },
+    }
+}
+
+fn picks_of_retractions(
+    ops: usize,
+) -> impl Strategy<Value = Vec<(prop::sample::Index, usize, usize)>> {
+    prop::collection::vec(
+        (any::<prop::sample::Index>(), 1usize..4, 0..ops * 10 + 10),
+        0..5,
+    )
+}
+
 /// Half a second after second `i`: no generated fact falls there.
 fn half_after(i: usize) -> Timestamp {
     Timestamp::parse(&at(i).as_str().replace(".000000Z", ".500000Z")).unwrap()
@@ -845,6 +899,87 @@ proptest! {
         prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &picks), minimal), full);
     }
 
+    /// Withdrawing a fact is leaving it out (§3.4): a history with retraction chains, elections
+    /// included, gives exactly what the history without the withdrawn facts and the retractions
+    /// gives, checkpoint included. Retracting a retraction brings its fact back.
+    #[test]
+    fn retracting_is_leaving_out(
+        (ops, elections, picks) in history(None, true, true).prop_flat_map(|ops| {
+            let n = ops.len();
+            (Just(ops), elections(n, &METHODS), picks_of_retractions(n))
+        }),
+        method in method(),
+    ) {
+        let mut kept = facts(&ops);
+        kept.extend(elections);
+        let (retracts, withdrawn) = retractions(&kept, &picks);
+        let mut all = kept.clone();
+        all.extend(retracts);
+        kept.retain(|f| !withdrawn.contains(&f.id));
+        prop_assert_eq!(run(method, all), run(method, kept));
+    }
+
+    /// Resuming equals computing from zero with retractions, written on either side of a cut:
+    /// a fact's standing doesn't depend on time.
+    #[test]
+    fn resume_equals_full_with_retractions(
+        (ops, elections, picks) in history(None, true, true).prop_flat_map(|ops| {
+            let n = ops.len();
+            (Just(ops), elections(n, &METHODS), picks_of_retractions(n))
+        }),
+        method in method(),
+        cut_picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let mut all = facts(&ops);
+        all.extend(elections);
+        let (retracts, _) = retractions(&all, &picks);
+        all.extend(retracts);
+        let full = run(method, all.clone());
+        prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &cut_picks), minimal), full);
+    }
+
+    /// Withdrawing a period makes the elections naming it inert (§8.3): the result is the one
+    /// without those elections, plus an invalid_election at each, and nothing else.
+    #[test]
+    fn a_withdrawn_period_makes_its_elections_inert(
+        (ops, elections) in history(None, true, true)
+            .prop_flat_map(|ops| { let n = ops.len(); (Just(ops), elections(n, &METHODS)) }),
+        method in method(),
+        withdraw in prop::collection::vec(any::<bool>(), 8),
+    ) {
+        let periods: Vec<FactId> = elections
+            .iter()
+            .filter(|f| matches!(f.body, Body::PeriodDefinition { .. }))
+            .map(|f| f.id.clone())
+            .collect();
+        let gone: BTreeSet<&FactId> =
+            periods.iter().zip(&withdraw).filter(|(_, w)| **w).map(|(p, _)| p).collect();
+        let inert: BTreeSet<FactId> = elections
+            .iter()
+            .filter(|f| matches!(&f.body, Body::MethodElection { from_period, .. } if gone.contains(from_period)))
+            .map(|f| f.id.clone())
+            .collect();
+        let mut all = facts(&ops);
+        all.extend(elections.iter().cloned());
+        for (n, p) in gone.iter().enumerate() {
+            all.push(retract(&format!("r{n}"), p, at(0)));
+        }
+        let mut without = facts(&ops);
+        without.extend(elections.iter().filter(|f| !inert.contains(&f.id) && !gone.contains(&f.id)).cloned());
+        let got = run(method, all);
+        let want = run(method, without);
+        let (flagged, rest): (Vec<_>, Vec<_>) = got
+            .diagnostics
+            .iter()
+            .cloned()
+            .partition(|d| d.kind == DiagnosticKind::InvalidElection);
+        prop_assert_eq!(flagged.iter().map(|d| d.at.clone()).collect::<BTreeSet<_>>(), inert);
+        prop_assert_eq!(rest, want.diagnostics);
+        prop_assert_eq!(got.realizations, want.realizations);
+        prop_assert_eq!(got.open, want.open);
+    }
+
     /// Changing method conserves quantity and cost (§8.3): every lot-based ↔ AVG conversion keeps
     /// what each origin holds in each scope, and each scope's total cost, exactly.
     #[test]
@@ -1069,4 +1204,46 @@ fn a_period_must_end_after_it_starts() {
         assert_eq!(refused.len(), 1, "[{start}, {end})");
     }
     assert!(compute(&request(Method::Fifo, vec![period(5, 6)])).is_ok());
+}
+
+/// Withdrawn facts aren't checked (§3.4), so a fact the engine refuses is corrected by withdrawing
+/// it; and a withdrawn retraction may name anything.
+#[test]
+fn a_withdrawn_fact_is_never_checked() {
+    let bad = Fact {
+        id: id("bad".into()),
+        occurred_at: at(0),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::TransferIn(Transfer {
+            account: account(0),
+            asset: AssetId::new("NOPE").unwrap(),
+            qty: whole(1),
+        }),
+    };
+    assert!(compute(&request(Method::Fifo, vec![bad.clone()])).is_err());
+    let fixed = vec![bad, retract("r", &id("bad".into()), at(5))];
+    assert_eq!(run(Method::Fifo, fixed), run(Method::Fifo, vec![]));
+    let typo = retract("r1", &id("nowhere".into()), at(5));
+    assert!(compute(&request(Method::Fifo, vec![typo.clone()])).is_err());
+    let undone = vec![typo, retract("r2", &id("r1".into()), at(6))];
+    assert_eq!(run(Method::Fifo, undone), run(Method::Fifo, vec![]));
+}
+
+#[test]
+fn retractions_naming_each_other_are_refused() {
+    let a = retract("a", &id("b".into()), at(0));
+    let b = retract("b", &id("a".into()), at(0));
+    let refused = compute(&request(Method::Fifo, vec![a.clone(), b.clone()])).unwrap_err();
+    assert_eq!(refused.len(), 2);
+    let own = retract("c", &id("c".into()), at(0));
+    assert_eq!(
+        compute(&request(Method::Fifo, vec![own]))
+            .unwrap_err()
+            .len(),
+        1
+    );
+    // A counting retraction from outside decides the cycle: a is withdrawn, so b counts.
+    let outside = retract("o", &id("a".into()), at(0));
+    assert!(compute(&request(Method::Fifo, vec![a, b, outside])).is_ok());
 }

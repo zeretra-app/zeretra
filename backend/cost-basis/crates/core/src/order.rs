@@ -71,7 +71,8 @@ type Key<'a> = (&'a Timestamp, u8, Option<&'a Sequence>, &'a FactId);
 /// the start uses the new method.
 fn key<'a>(fact: &'a Fact, facts: &BTreeMap<&FactId, &'a Fact>) -> Key<'a> {
     match &fact.body {
-        Body::MethodElection { from_period, .. } => {
+        // An election naming a withdrawn period has no effect: it sits at its own time.
+        Body::MethodElection { from_period, .. } if facts.contains_key(from_period) => {
             let Body::PeriodDefinition { start, .. } = &facts[from_period].body else {
                 unreachable!("elections name periods: validated");
             };

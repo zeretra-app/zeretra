@@ -163,6 +163,8 @@ pub enum DiagnosticKind {
     ConflictingSelections,
     /// A fiscal period overlapping an earlier one (§13). Raised at the later one.
     OverlappingPeriods,
+    /// An election naming a withdrawn period (§8.3). It has no effect.
+    InvalidElection,
 }
 
 impl DiagnosticKind {
@@ -181,6 +183,7 @@ impl DiagnosticKind {
             Self::InvalidSelection => "invalid_selection",
             Self::ConflictingSelections => "conflicting_selections",
             Self::OverlappingPeriods => "overlapping_periods",
+            Self::InvalidElection => "invalid_election",
         }
     }
 
