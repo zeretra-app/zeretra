@@ -97,6 +97,13 @@ fn key<'a>(
             };
             (start, 0, fact.source_sequence.as_ref(), &fact.id)
         }
+        // A snapshot observes the balance after everything at its time (§4).
+        Body::BalanceSnapshot { .. } => (
+            &fact.occurred_at,
+            3,
+            fact.source_sequence.as_ref(),
+            &fact.id,
+        ),
         _ => (
             &fact.occurred_at,
             2,

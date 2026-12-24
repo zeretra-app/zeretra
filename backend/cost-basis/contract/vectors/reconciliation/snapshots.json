@@ -1,0 +1,430 @@
+{
+  "description": "A snapshot is compared exactly with the balance the facts state at it, after everything at its time: negative after a shortfall, so the difference is what's missing; snapshots that disagree at one time are conflicting, and none is compared.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    },
+    {
+      "id": "ETH",
+      "scale": 8
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "10"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "12"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "150.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b2",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "0"
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b3",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1050.00"
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b4",
+      "occurred_at": "2026-01-06T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-2",
+      "asset": "XYZ",
+      "qty": "1"
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b5",
+      "occurred_at": "2026-01-06T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-2",
+      "asset": "XYZ",
+      "qty": "2"
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b6",
+      "occurred_at": "2026-01-07T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1050"
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b7",
+      "occurred_at": "2026-01-07T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1050.00"
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b8",
+      "occurred_at": "2026-01-08T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-2",
+      "asset": "ETH",
+      "qty": "-0.5"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f4",
+      "occurred_at": "2026-01-09T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "60.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b9",
+      "occurred_at": "2026-01-09T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "3"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "12",
+        "proceeds": "150.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "10",
+            "cost": "100.00"
+          },
+          {
+            "node": {
+              "shortfall": "f3"
+            },
+            "qty": "2"
+          }
+        ],
+        "flags": [
+          "incomplete"
+        ]
+      },
+      {
+        "event": "f4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "60.00",
+        "proceeds": "60.00",
+        "basis": "60.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "60.00",
+            "cost": "60.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "840.00",
+        "cost": "840.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "150.00",
+        "cost": "150.00",
+        "acquired_at": "2026-01-04T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "5",
+        "cost": "60.00",
+        "acquired_at": "2026-01-09T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "shortfall",
+        "severity": "error",
+        "at": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "2"
+      },
+      {
+        "kind": "unexplained_balance_change",
+        "severity": "warning",
+        "at": "b2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "2"
+      },
+      {
+        "kind": "conflicting_snapshots",
+        "severity": "warning",
+        "at": "b4",
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        }
+      },
+      {
+        "kind": "conflicting_snapshots",
+        "severity": "warning",
+        "at": "b5",
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        }
+      },
+      {
+        "kind": "unexplained_balance_change",
+        "severity": "warning",
+        "at": "b8",
+        "scope": {
+          "account": "acct-2",
+          "asset": "ETH"
+        },
+        "qty": "0.50000000"
+      }
+    ],
+    "reconciliation": [
+      {
+        "snapshot": "b1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "observed": "10",
+        "computed": "10",
+        "status": "matched",
+        "difference": "0"
+      },
+      {
+        "snapshot": "b2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "observed": "0",
+        "computed": "-2",
+        "status": "differs",
+        "difference": "2"
+      },
+      {
+        "snapshot": "b3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "observed": "1050.00",
+        "computed": "1050.00",
+        "status": "matched",
+        "difference": "0.00"
+      },
+      {
+        "snapshot": "b4",
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "observed": "1",
+        "computed": "0",
+        "status": "conflicting"
+      },
+      {
+        "snapshot": "b5",
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "observed": "2",
+        "computed": "0",
+        "status": "conflicting"
+      },
+      {
+        "snapshot": "b6",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "observed": "1050.00",
+        "computed": "1050.00",
+        "status": "matched",
+        "difference": "0.00"
+      },
+      {
+        "snapshot": "b7",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "observed": "1050.00",
+        "computed": "1050.00",
+        "status": "matched",
+        "difference": "0.00"
+      },
+      {
+        "snapshot": "b8",
+        "scope": {
+          "account": "acct-2",
+          "asset": "ETH"
+        },
+        "observed": "-0.50000000",
+        "computed": "0.00000000",
+        "status": "differs",
+        "difference": "-0.50000000"
+      },
+      {
+        "snapshot": "b9",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "observed": "3",
+        "computed": "3",
+        "status": "matched",
+        "difference": "0"
+      }
+    ]
+  }
+}

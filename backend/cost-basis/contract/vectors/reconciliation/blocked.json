@@ -1,0 +1,222 @@
+{
+  "description": "A blocked scope's balance is still what the facts state, a reorganization of it included: reconciliation needs no lots.",
+  "book": {
+    "method": "spec_id",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "200.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "reorganization/1",
+      "id": "g1",
+      "occurred_at": "2026-01-10T00:00:00.000000Z",
+      "source": "issuer",
+      "from": "XYZ",
+      "outputs": [
+        {
+          "asset": "XYZ",
+          "ratio": "2",
+          "basis_fraction": "1"
+        }
+      ]
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b1",
+      "occurred_at": "2026-01-10T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "30"
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b2",
+      "occurred_at": "2026-01-10T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "800.00"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "200.00",
+        "proceeds": "200.00",
+        "basis": "200.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "200.00",
+            "cost": "200.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "700.00",
+        "cost": "700.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "cost": "100.00",
+        "acquired_at": "2026-01-04T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "pending_selection",
+        "severity": "error",
+        "at": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        }
+      }
+    ],
+    "reconciliation": [
+      {
+        "snapshot": "b1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "observed": "30",
+        "computed": "30",
+        "status": "matched",
+        "difference": "0"
+      },
+      {
+        "snapshot": "b2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "observed": "800.00",
+        "computed": "800.00",
+        "status": "matched",
+        "difference": "0.00"
+      }
+    ]
+  }
+}

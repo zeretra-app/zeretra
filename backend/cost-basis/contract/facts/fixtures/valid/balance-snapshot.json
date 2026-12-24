@@ -1,0 +1,9 @@
+{
+  "schema_version": "balance_snapshot/1",
+  "id": "exchange:balance:eth:2026-04-01",
+  "occurred_at": "2026-04-01T00:00:00.000000Z",
+  "source": "exchange",
+  "account": "exchange-1",
+  "asset": "ETH",
+  "qty": "1.25"
+}

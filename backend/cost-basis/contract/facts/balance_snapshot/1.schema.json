@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:balance_snapshot:1",
+  "title": "balance_snapshot/1",
+  "description": "An observed balance of one asset in one account at occurred_at, from any source (docs/cost-basis-model.md §12). The engine compares it, exactly, with the balance the facts state there: what they moved in minus what they moved out, folded before it (a snapshot sorts after every other fact at its time), negative when more left than came in. It changes no number: the result lists the comparison under reconciliation, with unexplained_balance_change when it differs, and conflicting_snapshots when another snapshot of the scope at the same time disagrees.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "balance_snapshot/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "account": {
+      "$ref": "urn:zeretra:facts:common#/$defs/account"
+    },
+    "asset": {
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "qty": {
+      "description": "The balance, in whole units of the asset: zero allowed, negative when owed.",
+      "$ref": "urn:zeretra:facts:common#/$defs/signed_value"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "account",
+    "asset",
+    "qty"
+  ],
+  "additionalProperties": false
+}

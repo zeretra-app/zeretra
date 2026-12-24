@@ -97,6 +97,7 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         "income": case.expected.income,
         "expenses": case.expected.expenses,
         "open": case.expected.open,
+        "reconciliation": case.expected.reconciliation,
         "diagnostics": case.expected.diagnostics,
         "filing": case.expected.filing,
     });
@@ -109,6 +110,7 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         "income",
         "expenses",
         "open",
+        "reconciliation",
         "diagnostics",
         "filing",
     ] {
@@ -190,7 +192,10 @@ fn every_vector_resumes_at_every_cut() {
             income.extend(rest.income.iter().cloned());
             let mut expenses = prefix.expenses.clone();
             expenses.extend(rest.expenses.iter().cloned());
+            let mut reconciliation = prefix.reconciliation.clone();
+            reconciliation.extend(rest.reconciliation.iter().cloned());
             if realizations != full.realizations
+                || reconciliation != full.reconciliation
                 || income != full.income
                 || expenses != full.expenses
                 || diagnostics != full.diagnostics

@@ -386,6 +386,15 @@ pub enum Body {
         delta: Delta,
         reason: String,
     },
+    /// `qty` of `asset` observed in `account` at `occurred_at` (`balance_snapshot/1`, §12),
+    /// negative for a balance owed. It's compared with the balance the facts state there, and
+    /// changes nothing.
+    BalanceSnapshot {
+        account: AccountId,
+        asset: AssetId,
+        qty: Decimal,
+        negative: bool,
+    },
     /// Withdraws `fact` from the books: it counts as if it had never been recorded, unless this
     /// retraction is itself withdrawn (`retract/1`, §3.4). `reason` is for people; the engine
     /// doesn't read it.
@@ -512,6 +521,7 @@ impl Fact {
             Body::Rebase { .. } => "rebase/1",
             Body::Reorganization { .. } => "reorganization/1",
             Body::Adjustment { .. } => "adjustment/1",
+            Body::BalanceSnapshot { .. } => "balance_snapshot/1",
         }
     }
 }

@@ -54,6 +54,9 @@ pub struct Expected {
     pub income: Vec<serde_json::Value>,
     pub expenses: Vec<serde_json::Value>,
     pub open: Vec<serde_json::Value>,
+    /// Each balance snapshot's comparison (absent: none).
+    #[serde(default)]
+    pub reconciliation: Vec<serde_json::Value>,
     pub diagnostics: Vec<serde_json::Value>,
     /// The periods the book files (absent: none).
     #[serde(default)]

@@ -239,6 +239,7 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
         Body::Retract { .. } => unreachable!("retractions are resolved before the fold"),
         Body::PeriodClose { .. } => unreachable!("the core folds closes itself"),
         Body::Dismiss { .. } => unreachable!("dismissals are resolved before the fold"),
+        Body::BalanceSnapshot { .. } => unreachable!("the core compares snapshots itself"),
     }
     plan
 }
@@ -1102,6 +1103,17 @@ fn transfer_in(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &m
     }
 }
 
+/// What a reorganization of `held` base units of `from` issues of `o`: `ratio` per whole unit,
+/// rounded down to whole base units, and whether that was exact (§9.7).
+pub(crate) fn issue(state: &State, from: &AssetId, held: &BigInt, o: &Issued) -> (BigInt, bool) {
+    let exact = units_value(held, state.scale(from))
+        * decimal_value(&o.ratio)
+        * BigRational::from_integer(pow10(state.scale(&o.asset)));
+    let qty = exact.floor().to_integer();
+    let whole = BigRational::from_integer(qty.clone()) == exact;
+    (qty, whole)
+}
+
 /// What `scope` holds.
 fn held(state: &State, scope: &Scope) -> BigInt {
     match state.holdings.get(scope) {
@@ -1243,7 +1255,6 @@ fn reorganization(
         }
         let weights: Vec<BigInt> = groups.values().map(|(_, q)| q.clone()).collect();
         let origins: Vec<&Origin> = groups.keys().collect();
-        let held_units = units_value(&held, state.scale(from));
         // For each output that issues something: its fraction, and its route per origin.
         let mut receivers: Vec<(BigRational, Vec<Route>)> = Vec::new();
         let mut realized: Option<usize> = None;
@@ -1252,10 +1263,8 @@ fn reorganization(
         for (o, is_cash) in &issued {
             let out = to(&o.asset);
             let scale = state.scale(&o.asset);
-            let exact =
-                &held_units * decimal_value(&o.ratio) * BigRational::from_integer(pow10(scale));
-            let qty = exact.floor().to_integer();
-            if BigRational::from_integer(qty.clone()) != exact {
+            let (qty, exact) = issue(state, from, &held, o);
+            if !exact {
                 plan.diagnostics.push(diagnostic(
                     DiagnosticKind::FractionalOutput,
                     Severity::Warning,

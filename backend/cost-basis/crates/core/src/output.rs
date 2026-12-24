@@ -11,15 +11,29 @@ use crate::plan::{Holdings, IncomeEntry, RawExpense, RawRealization, State};
 use num_rational::BigRational;
 use num_traits::Signed;
 
+/// What the fold produced, in fold order.
+pub(crate) struct Folded {
+    pub realizations: Vec<RawRealization>,
+    pub income: Vec<(FactId, AssetId, IncomeEntry)>,
+    pub expenses: Vec<RawExpense>,
+    pub reconciliation: Vec<crate::model::Reconciliation>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub filing: Vec<FactId>,
+}
+
 pub(crate) fn result(
     state: &State,
-    raws: Vec<RawRealization>,
-    income: Vec<(FactId, AssetId, IncomeEntry)>,
-    expenses: Vec<RawExpense>,
-    diagnostics: Vec<Diagnostic>,
-    filing: Vec<FactId>,
+    folded: Folded,
     checkpoint: crate::checkpoint::Checkpoint,
 ) -> ComputeResult {
+    let Folded {
+        realizations: raws,
+        income,
+        expenses,
+        reconciliation,
+        diagnostics,
+        filing,
+    } = folded;
     let in_currency = |currency: &AssetId| {
         let scale = state.scale(currency);
         move |exact: &BigRational| Money {
@@ -143,6 +157,7 @@ pub(crate) fn result(
         income,
         expenses,
         open,
+        reconciliation,
         diagnostics,
         filing,
         checkpoint,

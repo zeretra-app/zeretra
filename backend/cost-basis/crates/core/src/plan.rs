@@ -119,6 +119,17 @@ pub(crate) struct State {
     pub blocked: BTreeSet<Scope>,
     /// Keyed by the transfer_in that will receive it.
     pub transit: BTreeMap<FactId, Transit>,
+    /// By scope (§12): the balance the facts state, and what's held. Absent: both zero.
+    pub balances: BTreeMap<Scope, Balance>,
+}
+
+/// A scope's quantities as the facts state them, in base units (§12).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Balance {
+    /// What they moved in minus what they moved out: negative after a shortfall.
+    pub stated: BigInt,
+    /// The same, never below zero: what's held, whatever the method.
+    pub held: BigInt,
 }
 
 impl State {

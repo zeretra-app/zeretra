@@ -32,6 +32,17 @@ pub struct Checkpoint {
     pub elections: Vec<CheckpointElection>,
     /// Quantity that left by a linked transfer out and hasn't arrived, by transfer in.
     pub transit: Vec<CheckpointTransit>,
+    /// The balance the facts state, by scope (§12): every scope not at zero.
+    pub balances: Vec<CheckpointBalance>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointBalance {
+    pub scope: Scope,
+    /// Base units, negative when more left than came in.
+    pub qty: BigInt,
+    /// What's held: the same, never below zero.
+    pub held: BigInt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +176,15 @@ pub(crate) fn snapshot(
             })
             .collect(),
         transit,
+        balances: state
+            .balances
+            .iter()
+            .map(|(scope, b)| CheckpointBalance {
+                scope: scope.clone(),
+                qty: b.stated.clone(),
+                held: b.held.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -206,6 +226,17 @@ pub(crate) fn restore(state: &mut State, checkpoint: &Checkpoint) {
         );
     }
     state.holdings = holdings;
+    state.balances = checkpoint
+        .balances
+        .iter()
+        .map(|b| {
+            let balance = crate::plan::Balance {
+                stated: b.qty.clone(),
+                held: b.held.clone(),
+            };
+            (b.scope.clone(), balance)
+        })
+        .collect();
     state.reporting_currency = checkpoint.currency.clone();
     state.blocked = checkpoint.blocked.iter().cloned().collect::<BTreeSet<_>>();
     state.elections = checkpoint

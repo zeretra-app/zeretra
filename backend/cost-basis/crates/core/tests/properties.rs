@@ -1302,6 +1302,7 @@ fn in_pieces_with(
     let mut realizations = Vec::new();
     let mut income = Vec::new();
     let mut expenses = Vec::new();
+    let mut reconciliation = Vec::new();
     let mut diagnostics = Vec::new();
     let mut ends: Vec<Option<Timestamp>> = cuts.iter().cloned().map(Some).collect();
     ends.push(None);
@@ -1321,6 +1322,7 @@ fn in_pieces_with(
         realizations.extend(piece.realizations.iter().cloned());
         income.extend(piece.income.iter().cloned());
         expenses.extend(piece.expenses.iter().cloned());
+        reconciliation.extend(piece.reconciliation.iter().cloned());
         diagnostics.extend(piece.diagnostics.iter().cloned());
         checkpoint = Some(piece.checkpoint.clone());
         last = Some(piece);
@@ -1331,6 +1333,7 @@ fn in_pieces_with(
         income,
         expenses,
         open: last.open,
+        reconciliation,
         diagnostics,
         filing: last.filing,
         checkpoint: last.checkpoint,
@@ -1673,8 +1676,150 @@ fn shares(total: &BigInt, weights: &[BigInt]) -> Vec<BigInt> {
     out
 }
 
+/// A snapshot of `qty` base units (negative: owed) of XYZ or USD in `acct`.
+fn snapshot(name: &str, written: Timestamp, acct: usize, in_usd: bool, qty: i64) -> Fact {
+    let magnitude = qty.unsigned_abs();
+    let (asset, qty) = if in_usd {
+        (usd(), value_cents(magnitude))
+    } else {
+        (xyz(), Decimal::parse_value(&magnitude.to_string()).unwrap())
+    };
+    Fact {
+        id: id(name.into()),
+        occurred_at: written,
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::BalanceSnapshot {
+            account: account(acct),
+            asset,
+            qty,
+            negative: magnitude > 0 && qty_negative(name),
+        },
+    }
+}
+
+fn qty_negative(name: &str) -> bool {
+    name.ends_with('n')
+}
+
+/// Snapshots at whole seconds (sorting after every fact there) and between them.
+fn snapshots(ops: usize) -> impl Strategy<Value = Vec<Fact>> {
+    let span = ops * 10 + 10;
+    prop::collection::vec(
+        (0..span, any::<bool>(), 0usize..2, any::<bool>(), -30i64..30),
+        0..6,
+    )
+    .prop_map(|picked| {
+        picked
+            .into_iter()
+            .enumerate()
+            .map(|(n, (second, between, acct, in_usd, qty))| {
+                let written = if between {
+                    half_after(second)
+                } else {
+                    at(second)
+                };
+                let name = format!("bs{n}{}", if qty < 0 { "n" } else { "p" });
+                snapshot(&name, written, acct, in_usd, qty)
+            })
+            .collect()
+    })
+}
+
+/// A result without what snapshots add: their entries, the diagnostics at them, and the cut a
+/// later snapshot moves.
+fn without_snapshots(mut r: ComputeResult) -> ComputeResult {
+    r.reconciliation.clear();
+    r.checkpoint.cut = None;
+    r.diagnostics.retain(|d| !d.at.as_str().starts_with("bs"));
+    r
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// A snapshot observes (§12): adding any changes no number, open node, checkpoint or other
+    /// diagnostic, and each gets exactly one reconciliation entry.
+    #[test]
+    fn a_snapshot_changes_nothing(
+        (ops, snaps) in history(None, true, true).prop_flat_map(|ops| { let n = ops.len(); (Just(ops), snapshots(n)) }),
+        method in method(),
+    ) {
+        let mut with = facts(&ops);
+        with.extend(snaps.iter().cloned());
+        let with = run(method, with);
+        prop_assert_eq!(with.reconciliation.len(), snaps.len());
+        prop_assert_eq!(without_snapshots(with), without_snapshots(run(method, facts(&ops))));
+    }
+
+    /// The balance is what the facts state, whatever the method (§12): every snapshot's computed
+    /// balance is the same in every book, with rebases, adjustments and reorganizations too.
+    /// Where the scope isn't blocked it's what's open there, less every shortfall raised there:
+    /// negative when more left than came in; and what's held is exactly what's open.
+    #[test]
+    fn the_balance_is_what_the_facts_state(
+        (ops, actions) in history(None, true, true)
+            .prop_flat_map(|ops| { let n = ops.len(); (Just(ops), corporate(n)) }),
+        when in any::<prop::sample::Index>(),
+        acct in 0usize..2,
+        in_usd in any::<bool>(),
+        between in any::<bool>(),
+    ) {
+        let second = when.index(ops.len() * 10 + 10);
+        let written = if between { half_after(second) } else { at(second) };
+        let snap = snapshot("bsp", written.clone(), acct, in_usd, 0);
+        let scope = Scope { account: account(acct), asset: if in_usd { usd() } else { xyz() } };
+        let mut all = facts(&ops);
+        all.extend(actions);
+        all.push(snap);
+        let mut computed = BTreeSet::new();
+        for method in METHODS {
+            let mut req = request(method, all.clone());
+            req.as_of = Some(written.clone());
+            let r = compute(&req).expect("valid");
+            prop_assert_eq!(r.reconciliation.len(), 1);
+            let balance = r.reconciliation[0].computed.clone();
+            computed.insert(balance.clone());
+            if r.checkpoint.blocked.contains(&scope) {
+                continue;
+            }
+            let (open, _) = holdings(&r.checkpoint);
+            let open: BigInt = open.iter().filter(|((s, _), _)| *s == scope).map(|(_, q)| q).sum();
+            let short: BigInt = r
+                .diagnostics
+                .iter()
+                .filter(|d| d.kind == DiagnosticKind::Shortfall && d.scope.as_ref() == Some(&scope))
+                .map(|d| d.qty.clone().expect("a shortfall's quantity"))
+                .sum();
+            // What's held, in every book, is what this one's lots hold.
+            let held = r
+                .checkpoint
+                .balances
+                .iter()
+                .find(|b| b.scope == scope)
+                .map(|b| b.held.clone())
+                .unwrap_or_default();
+            prop_assert_eq!(&held, &open, "{:?}", method);
+            prop_assert_eq!(balance, open - short, "{:?}", method);
+        }
+        prop_assert_eq!(computed.len(), 1);
+    }
+
+    /// Resuming equals computing from zero with snapshots at any second, on either side of a cut.
+    #[test]
+    fn resume_equals_full_with_snapshots(
+        (ops, snaps, actions) in history(None, true, true)
+            .prop_flat_map(|ops| { let n = ops.len(); (Just(ops), snapshots(n), corporate(n)) }),
+        method in method(),
+        picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let mut all = facts(&ops);
+        all.extend(snaps);
+        all.extend(actions);
+        let full = run(method, all.clone());
+        prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &picks), minimal), full);
+    }
 
     /// An adjustment is a transfer no link explains (§9.8): more is a dangling transfer in (a
     /// declaration supplies its basis the same way), less a dangling transfer out, with the same

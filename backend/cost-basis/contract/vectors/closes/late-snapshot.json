@@ -1,0 +1,180 @@
+{
+  "description": "A late snapshot isn't held: it changes no money, and it's compared with the books as they stand, without the facts a close holds.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "period_definition/1",
+      "id": "p1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-01-01T00:00:00.000000Z",
+      "end": "2026-02-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-10T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "50.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "balance_snapshot/1",
+      "id": "b1",
+      "occurred_at": "2026-01-20T00:00:00.000000Z",
+      "source": "exchange",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "qty": "15"
+    },
+    {
+      "schema_version": "period_close/1",
+      "id": "c1",
+      "occurred_at": "2026-02-05T00:00:00.000000Z",
+      "source": "user",
+      "period": "p1"
+    }
+  ],
+  "recorded_at": {
+    "p1": "2026-01-01T00:00:00.000000Z",
+    "f0": "2026-01-01T00:00:00.000000Z",
+    "f1": "2026-01-02T00:00:00.000000Z",
+    "f2": "2026-02-10T00:00:00.000000Z",
+    "b1": "2026-02-11T00:00:00.000000Z",
+    "c1": "2026-02-05T00:00:00.000000Z"
+  },
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "900.00",
+        "cost": "900.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "10",
+        "cost": "100.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "held_for_review",
+        "severity": "warning",
+        "at": "f2"
+      },
+      {
+        "kind": "unexplained_balance_change",
+        "severity": "warning",
+        "at": "b1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "5"
+      }
+    ],
+    "reconciliation": [
+      {
+        "snapshot": "b1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "observed": "15",
+        "computed": "10",
+        "status": "differs",
+        "difference": "5"
+      }
+    ]
+  }
+}

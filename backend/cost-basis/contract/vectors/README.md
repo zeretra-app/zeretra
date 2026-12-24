@@ -18,7 +18,7 @@ One JSON file per case, grouped by topic (`fifo/`, `avg/`, `transfers/`, ...):
 | `assets` | each asset's `id` and `scale` |
 | `facts` | the input facts, valid against the fact schemas, in any order (the engine orders them) |
 | `recorded_at` | when present, each fact's `recorded_at` by fact ID: record metadata, beside the facts, never in them. Needed for every fact when a period is closed (spec §13) |
-| `expected` | `realizations`, `income`, `expenses`, `open`, `diagnostics` and, when any, `filing`, as below |
+| `expected` | `realizations`, `income`, `expenses`, `open`, `diagnostics` and, when any, `reconciliation` and `filing`, as below |
 
 `book.method` and `book.reporting_currency` are the method and currency before any `method_election` or
 `reporting_currency` among the facts; `assets` stands in for
@@ -40,6 +40,7 @@ is omitted.
 | `income` | `event`, `scope`, `currency`, `qty`, `kind`, `accrued_at` when given, `value`, and `flags` when any apply: `incomplete` (no value), `override_valued` | fold order |
 | `expenses` | `event`, `scope`, `currency`, `qty`, `kind` (`fee`, `funding`, `interest`, `futures_pnl`, `other` or `slash`), `cost`, and `flags: ["incomplete"]` when the cost is unknown | fold order |
 | `open` | a `node` or a `pool`, `scope`, `currency`, `qty`, `cost`, and `acquired_at` for nodes | by scope (account, then asset), then oldest first |
+| `reconciliation` | per balance snapshot (spec §12): `snapshot`, `scope`, `observed`, `computed` (the balance the facts state: negative when more left than came in), `difference` (observed − computed; absent when `conflicting`), `status` (`matched`, `differs` or `conflicting`); absent means no snapshot | fold order |
 | `diagnostics` | `kind`, `severity`, `at` (a fact ID), and `scope` and `qty` when they apply | fold order |
 | `filing` | the fiscal periods (IDs) the book is elected to file (spec §10.2); absent means none | by period start |
 

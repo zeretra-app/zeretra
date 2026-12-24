@@ -22,6 +22,7 @@
     "filing_election/1": { "schema": "filing_election/1.schema.json", "arrives": "0.1.0" },
     "rebase/1": { "schema": "rebase/1.schema.json", "arrives": "0.1.0" },
     "reorganization/1": { "schema": "reorganization/1.schema.json", "arrives": "0.1.0" },
-    "adjustment/1": { "schema": "adjustment/1.schema.json", "arrives": "0.1.0" }
+    "adjustment/1": { "schema": "adjustment/1.schema.json", "arrives": "0.1.0" },
+    "balance_snapshot/1": { "schema": "balance_snapshot/1.schema.json", "arrives": "0.1.0" }
   }
 }

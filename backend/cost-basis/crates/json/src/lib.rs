@@ -56,6 +56,7 @@ pub const KINDS: &[&str] = &[
     "rebase/1",
     "reorganization/1",
     "adjustment/1",
+    "balance_snapshot/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -135,6 +136,9 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "adjustment/1" => serde_json::from_value::<AdjustmentV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "balance_snapshot/1" => serde_json::from_value::<BalanceSnapshotV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -1039,6 +1043,47 @@ impl AdjustmentV1 {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BalanceSnapshotV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: String,
+    asset: String,
+    qty: String,
+}
+
+impl BalanceSnapshotV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        // Zero is a balance; a negative one is owed. "-0" isn't a number anyone writes.
+        let (text, negative) = match self.qty.strip_prefix('-') {
+            Some(rest) => (rest, true),
+            None => (self.qty.as_str(), false),
+        };
+        let qty = value(text)?;
+        if negative && qty.as_str().chars().all(|c| c == '0' || c == '.') {
+            return Err(FactError::Invalid("qty: -0 isn't a balance".into()));
+        }
+        let body = Body::BalanceSnapshot {
+            account: account(self.account)?,
+            asset: asset(self.asset)?,
+            qty,
+            negative,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
 /// Parses a method's name: `fifo`, `lifo`, `hifo`, `avg` or `spec_id`.
 pub fn method(name: &str) -> Option<core::Method> {
     Some(match name {
@@ -1051,8 +1096,8 @@ pub fn method(name: &str) -> Option<core::Method> {
     })
 }
 
-/// Renders a result as JSON: `realizations`, `income`, `expenses`, `open`, `diagnostics` and
-/// `filing` (the format is described in `contract/vectors/README.md`). Quantities are written at
+/// Renders a result as JSON: `realizations`, `income`, `expenses`, `open`, `reconciliation`,
+/// `diagnostics` and `filing` (the format is described in `contract/vectors/README.md`). Quantities are written at
 /// their asset's scale, money at its currency's (each entry names it); an exact value is added
 /// beside a rounded one only when they differ.
 pub fn render(result: &ComputeResult, assets: &BTreeMap<AssetId, u32>) -> Value {
@@ -1128,6 +1173,19 @@ pub fn render(result: &ComputeResult, assets: &BTreeMap<AssetId, u32>) -> Value 
             if let Some(at) = &o.acquired_at {
                 out.insert("acquired_at".into(), at.as_str().into());
             }
+            Value::Object(out)
+        }).collect::<Vec<_>>(),
+        "reconciliation": result.reconciliation.iter().map(|x| {
+            let mut out = Map::new();
+            out.insert("snapshot".into(), x.snapshot.as_str().into());
+            out.insert("scope".into(), scope(&x.scope));
+            out.insert("observed".into(), r.qty(&x.scope.asset, &x.observed).into());
+            out.insert("computed".into(), r.qty(&x.scope.asset, &x.computed).into());
+            // Observed − computed: what's unexplained. Not compared when snapshots conflict.
+            if x.status != core::ReconciliationStatus::Conflicting {
+                out.insert("difference".into(), r.qty(&x.scope.asset, &(&x.observed - &x.computed)).into());
+            }
+            out.insert("status".into(), x.status.as_str().into());
             Value::Object(out)
         }).collect::<Vec<_>>(),
         "diagnostics": result.diagnostics.iter().map(|d| diagnostic(&r, d)).collect::<Vec<_>>(),
@@ -1344,6 +1402,14 @@ pub fn checkpoint_to_json(c: &core::Checkpoint) -> Value {
         Value::Object(o)
     });
     out.insert("transit".into(), transit.collect());
+    let balances = c.balances.iter().map(|b| {
+        let mut o = Map::new();
+        o.insert("scope".into(), scope(&b.scope));
+        o.insert("qty".into(), b.qty.to_string().into());
+        o.insert("held".into(), b.held.to_string().into());
+        Value::Object(o)
+    });
+    out.insert("balances".into(), balances.collect());
     Value::Object(out)
 }
 
@@ -1443,6 +1509,16 @@ pub fn checkpoint_from_json(v: &Value) -> Result<core::Checkpoint, String> {
             })
         })
         .collect::<Result<_, String>>()?;
+    let balances = list(v, "balances")?
+        .iter()
+        .map(|b| {
+            Ok(core::CheckpointBalance {
+                scope: scope_from(field(b, "scope")?)?,
+                qty: int(b, "qty")?,
+                held: int(b, "held")?,
+            })
+        })
+        .collect::<Result<_, String>>()?;
     Ok(core::Checkpoint {
         engine: text(v, "engine")?.to_owned(),
         book,
@@ -1457,6 +1533,7 @@ pub fn checkpoint_from_json(v: &Value) -> Result<core::Checkpoint, String> {
         blocked,
         elections,
         transit,
+        balances,
     })
 }
 

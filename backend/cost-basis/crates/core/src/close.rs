@@ -86,7 +86,11 @@ impl<'a> Reviewer<'a, '_> {
             }
         };
         let named: Vec<&'a FactId> = match &fact.body {
-            Body::PeriodDefinition { .. } | Body::PeriodClose { .. } | Body::Dismiss { .. } => {
+            // A snapshot observes; it changes no money (§12).
+            Body::PeriodDefinition { .. }
+            | Body::PeriodClose { .. }
+            | Body::Dismiss { .. }
+            | Body::BalanceSnapshot { .. } => {
                 return None;
             }
             Body::Retract { fact: target, .. } => {

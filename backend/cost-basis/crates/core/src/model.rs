@@ -230,6 +230,10 @@ pub enum DiagnosticKind {
     /// A reorganization's output fell between whole base units and was rounded down (§9.7):
     /// the cash in lieu is recorded on its own.
     FractionalOutput,
+    /// A balance snapshot that differs from the balance the facts state (§12).
+    UnexplainedBalanceChange,
+    /// Snapshots of one scope at one time that disagree (§12). None is compared.
+    ConflictingSnapshots,
 }
 
 impl DiagnosticKind {
@@ -258,6 +262,8 @@ impl DiagnosticKind {
             Self::HeldForReview => "held_for_review",
             Self::CarriedForward => "carried_forward",
             Self::FractionalOutput => "fractional_output",
+            Self::UnexplainedBalanceChange => "unexplained_balance_change",
+            Self::ConflictingSnapshots => "conflicting_snapshots",
         }
     }
 
@@ -303,12 +309,47 @@ pub struct ComputeResult {
     pub open: Vec<Open>,
     /// Only those raised in this computation.
     pub diagnostics: Vec<Diagnostic>,
+    /// One entry per balance snapshot folded in this computation (§12), like realizations.
+    pub reconciliation: Vec<Reconciliation>,
     /// The fiscal periods this book is elected to file (§10.2), by period start: from every
     /// filing election folded, in this or an earlier computation.
     pub filing: Vec<FactId>,
     /// The state at the end, cut at the last fact folded (in this or an earlier computation), so
     /// the same facts give the same checkpoint however they were split.
     pub checkpoint: Checkpoint,
+}
+
+/// A balance snapshot compared with the balance the facts state at it (§12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reconciliation {
+    pub snapshot: FactId,
+    pub scope: Scope,
+    /// Base units, negative for a balance owed.
+    pub observed: BigInt,
+    /// What the facts folded before it move into and out of the scope, in base units: negative
+    /// when more left than came in.
+    pub computed: BigInt,
+    pub status: ReconciliationStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReconciliationStatus {
+    Matched,
+    /// `unexplained_balance_change`: observed − computed is what's unexplained.
+    Differs,
+    /// `conflicting_snapshots`: another snapshot of the scope at the same time disagrees; none
+    /// is compared.
+    Conflicting,
+}
+
+impl ReconciliationStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Matched => "matched",
+            Self::Differs => "differs",
+            Self::Conflicting => "conflicting",
+        }
+    }
 }
 
 /// Input the engine refuses as a whole: no partial result is produced from it.

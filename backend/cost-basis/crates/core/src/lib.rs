@@ -8,6 +8,7 @@
 //! (§10); the core validates the plan and applies it, computing every cost itself so quantity and
 //! cost are conserved by construction (§7.2); the result is rounded only at output (§16).
 
+mod balance;
 mod checkpoint;
 mod close;
 mod currency;
@@ -26,8 +27,8 @@ mod retract;
 mod selection;
 
 pub use checkpoint::{
-    Checkpoint, CheckpointElection, CheckpointLot, CheckpointPool, CheckpointPoolPart,
-    CheckpointTransit, TransitPart, facts_to_resume,
+    Checkpoint, CheckpointBalance, CheckpointElection, CheckpointLot, CheckpointPool,
+    CheckpointPoolPart, CheckpointTransit, TransitPart, facts_to_resume,
 };
 pub use fact::{
     AccountId, Amount, AssetId, Body, Decimal, Delta, Evidence, Exchange, ExchangeKind,
@@ -36,7 +37,8 @@ pub use fact::{
 };
 pub use model::{
     Book, ComputeRequest, ComputeResult, Diagnostic, DiagnosticKind, Edge, Expense, Holding,
-    Income, InputError, Method, Money, NodeId, Open, Origin, Realization, Scope, Severity,
+    Income, InputError, Method, Money, NodeId, Open, Origin, Realization, Reconciliation,
+    ReconciliationStatus, Scope, Severity,
 };
 pub use num_bigint::{BigInt, Sign};
 pub use num_rational::BigRational;
@@ -78,6 +80,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         holdings: BTreeMap::new(),
         blocked: BTreeSet::new(),
         transit: BTreeMap::new(),
+        balances: BTreeMap::new(),
     };
     // Selections matter wherever Spec ID can be in force: the book's method, or an election's.
     let spec_id = request.book.method == Method::SpecId
@@ -104,6 +107,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     let periods = period::periods(&ordered);
     let declarations = declaration::declarations(&facts, &links, &request.assets);
     let prices = price::prices(&facts);
+    let conflicting = balance::conflicts(&facts);
     let ctx = planner::Ctx {
         facts: &facts,
         links: &links,
@@ -123,6 +127,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     let mut realizations = Vec::new();
     let mut income = Vec::new();
     let mut expenses = Vec::new();
+    let mut reconciliation = Vec::new();
     let mut diagnostics = Vec::new();
     for &(fact, at) in &ordered {
         if start.as_ref().is_some_and(|s| at <= s) {
@@ -146,6 +151,13 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         }
         if let Body::PeriodClose { .. } = &fact.body {
             diagnostics.extend(review.problems.get(&fact.id).cloned());
+            continue;
+        }
+        if let Body::BalanceSnapshot { .. } = &fact.body {
+            // It observes: no fold position, since it makes no node (§12).
+            let (entry, problem) = balance::compare(&state, fact, &conflicting);
+            reconciliation.push(entry);
+            diagnostics.extend(problem);
             continue;
         }
         if carried.contains_key(&fact.id) {
@@ -197,6 +209,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
             continue;
         }
         let currency = state.reporting_currency.clone();
+        let moved = balance::moved(&state, &ctx, fact);
         let mut plan = planner::plan(&state, &ctx, fact);
         let raised = std::mem::take(&mut plan.diagnostics);
         match plan::apply(&mut state, &fact.id, seq, plan) {
@@ -218,6 +231,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
                 });
             }
         }
+        balance::apply(&mut state, moved);
     }
     // The periods this book files (§10.2): every filing election for its regime folded by now,
     // including those before a checkpoint's cut, which a resume always receives.
@@ -236,15 +250,15 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         })
         .collect();
     let checkpoint = checkpoint::snapshot(&state, &request.book, cut, next_seq);
-    Ok(output::result(
-        &state,
+    let folded = output::Folded {
         realizations,
         income,
         expenses,
+        reconciliation,
         diagnostics,
         filing,
-        checkpoint,
-    ))
+    };
+    Ok(output::result(&state, folded, checkpoint))
 }
 
 /// The period an election takes effect from: a method's or a reporting currency's, or the one a
@@ -414,6 +428,7 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
                 }
             }
             Body::ReportingCurrency { currency, .. } => check(currency, None),
+            Body::BalanceSnapshot { asset, qty, .. } => check(asset, Some(qty)),
             Body::Rebase { asset, delta, .. } | Body::Adjustment { asset, delta, .. } => {
                 check(asset, Some(&delta.qty));
             }
