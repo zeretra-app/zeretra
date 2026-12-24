@@ -1,0 +1,13 @@
+{
+  "schema_version": "reorganization/1",
+  "id": "issuer:split:xyz",
+  "occurred_at": "2026-04-01T00:00:00.000000Z",
+  "source": "oracle",
+  "from": "XYZ",
+  "outputs": [
+    {
+      "asset": "XYZ2",
+      "ratio": "2"
+    }
+  ]
+}

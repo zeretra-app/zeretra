@@ -172,6 +172,9 @@ pub(crate) enum Route {
     Expense(usize),
     /// Out of tracking, to an external sink: a dangling transfer out, or into a blocked scope.
     External,
+    /// The slice's cost split by weight across other routes (`Disposal`, `Into` or `External`):
+    /// a reorganization dividing basis by fraction (§9.7). A disposal's edge is the whole slice.
+    Split(Vec<(Route, BigInt)>),
     /// Not decided yet; never valid in a finished plan.
     Pending,
 }
@@ -206,6 +209,8 @@ pub(crate) struct Realize {
     pub proceeds: Cost,
     /// The event was valued by a user's price override (§9.2).
     pub override_valued: bool,
+    /// What's realized has no known basis, whatever was routed to it (§9.7: no basis fractions).
+    pub basis_unknown: bool,
 }
 
 /// Cost leaving tracking as an expense, from `scope`: the slices routed to it, plus `taken` units
@@ -400,59 +405,87 @@ pub(crate) fn apply(
     let mut edges: Vec<Vec<(Holding, BigInt, Cost)>> = vec![Vec::new(); plan.realize.len()];
     let mut expensed: Vec<BigInt> = vec![BigInt::zero(); plan.expenses.len()];
     for (spend, done) in plan.spends.iter().zip(&computed) {
-        for (slice, cost) in spend.slices.iter().zip(&done.slice_costs) {
-            let bad = || format!("route {:?} is out of range", slice.to);
-            match &slice.to {
-                Route::Disposal(r) => {
-                    let b = basis.get_mut(*r).ok_or_else(bad)?;
-                    *b = add(b, cost);
-                    let r_scope = &plan.realize[*r].scope;
-                    if r_scope != &spend.scope {
-                        return Err("a disposal slice from another scope".into());
+        for (slice, whole_cost) in spend.slices.iter().zip(&done.slice_costs) {
+            let routed: Vec<(&Route, Cost)> = match &slice.to {
+                Route::Split(parts) => {
+                    let total: BigInt = parts.iter().map(|(_, w)| w).sum();
+                    if parts.is_empty()
+                        || parts.iter().any(|(r, w)| {
+                            w.is_negative()
+                                || !matches!(
+                                    r,
+                                    Route::Disposal(_) | Route::Into(_) | Route::External
+                                )
+                        })
+                        || !total.is_positive()
+                    {
+                        return Err("a Split route without weight, or nesting".into());
                     }
-                    // A pool's origins are one holding to the reader: one edge per pool state.
-                    match edges[*r].last_mut() {
-                        Some((h, q, c)) if *h == done.edge => {
-                            *q += &slice.qty;
-                            *c = add(c, cost);
+                    parts
+                        .iter()
+                        .map(|(r, w)| (r, share(whole_cost, w, &total)))
+                        .collect()
+                }
+                to => vec![(to, whole_cost.clone())],
+            };
+            for (to, cost) in &routed {
+                let cost = &cost.clone();
+                let bad = || format!("route {:?} is out of range", to);
+                match to {
+                    Route::Disposal(r) => {
+                        let b = basis.get_mut(*r).ok_or_else(bad)?;
+                        *b = add(b, cost);
+                        let r_scope = &plan.realize[*r].scope;
+                        if r_scope != &spend.scope {
+                            return Err("a disposal slice from another scope".into());
                         }
-                        _ => edges[*r].push((done.edge.clone(), slice.qty.clone(), cost.clone())),
+                        // A pool's origins are one holding to the reader: one edge per pool state.
+                        match edges[*r].last_mut() {
+                            Some((h, q, c)) if *h == done.edge => {
+                                *q += &slice.qty;
+                                *c = add(c, cost);
+                            }
+                            _ => {
+                                edges[*r].push((done.edge.clone(), slice.qty.clone(), cost.clone()))
+                            }
+                        }
                     }
+                    Route::Deduct(r) => {
+                        let d = deduct.get_mut(*r).ok_or_else(bad)?;
+                        *d = add(d, cost);
+                    }
+                    Route::Into(weights) => {
+                        let total: BigInt = weights.iter().map(|(_, w)| w).sum();
+                        if weights.is_empty() || !total.is_positive() {
+                            return Err("an Into route without weight".into());
+                        }
+                        for (n, w) in weights {
+                            let c = create_costs.get_mut(*n).ok_or_else(bad)?;
+                            *c = add(c, &share(cost, w, &total));
+                        }
+                    }
+                    Route::Transit(weights) => {
+                        let total: BigInt = weights.iter().map(|(_, w)| w).sum();
+                        if weights.is_empty() || !total.is_positive() {
+                            return Err("a Transit route without weight".into());
+                        }
+                        for (g, w) in weights {
+                            let t = transit_costs.get_mut(*g).ok_or_else(bad)?;
+                            *t = add(t, &share(cost, w, &total));
+                        }
+                    }
+                    Route::Expense(e) => {
+                        let c = expense_costs.get_mut(*e).ok_or_else(bad)?;
+                        *c = add(c, cost);
+                        if plan.expenses[*e].scope != spend.scope {
+                            return Err("an expense slice from another scope".into());
+                        }
+                        expensed[*e] += &slice.qty;
+                    }
+                    Route::External => {}
+                    Route::Pending => return Err("a slice has no route".into()),
+                    Route::Split(_) => unreachable!("split above"),
                 }
-                Route::Deduct(r) => {
-                    let d = deduct.get_mut(*r).ok_or_else(bad)?;
-                    *d = add(d, cost);
-                }
-                Route::Into(weights) => {
-                    let total: BigInt = weights.iter().map(|(_, w)| w).sum();
-                    if weights.is_empty() || !total.is_positive() {
-                        return Err("an Into route without weight".into());
-                    }
-                    for (n, w) in weights {
-                        let c = create_costs.get_mut(*n).ok_or_else(bad)?;
-                        *c = add(c, &share(cost, w, &total));
-                    }
-                }
-                Route::Transit(weights) => {
-                    let total: BigInt = weights.iter().map(|(_, w)| w).sum();
-                    if weights.is_empty() || !total.is_positive() {
-                        return Err("a Transit route without weight".into());
-                    }
-                    for (g, w) in weights {
-                        let t = transit_costs.get_mut(*g).ok_or_else(bad)?;
-                        *t = add(t, &share(cost, w, &total));
-                    }
-                }
-                Route::Expense(e) => {
-                    let c = expense_costs.get_mut(*e).ok_or_else(bad)?;
-                    *c = add(c, cost);
-                    if plan.expenses[*e].scope != spend.scope {
-                        return Err("an expense slice from another scope".into());
-                    }
-                    expensed[*e] += &slice.qty;
-                }
-                Route::External => {}
-                Route::Pending => return Err("a slice has no route".into()),
             }
         }
     }
@@ -652,8 +685,12 @@ pub(crate) fn apply(
             scope: r.scope,
             qty: r.qty,
             override_valued: r.override_valued,
-            basis,
-            edges,
+            basis: basis.filter(|_| !r.basis_unknown),
+            edges: if r.basis_unknown {
+                edges.into_iter().map(|(h, q, _)| (h, q, None)).collect()
+            } else {
+                edges
+            },
         })
         .collect();
     Ok(Applied {

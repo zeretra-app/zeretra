@@ -1,0 +1,24 @@
+{
+  "schema_version": "reorganization/1",
+  "id": "issuer:spinoff:xyz",
+  "occurred_at": "2026-04-01T00:00:00.000000Z",
+  "source": "oracle",
+  "from": "XYZ",
+  "outputs": [
+    {
+      "asset": "XYZ",
+      "ratio": "1",
+      "basis_fraction": "0.9"
+    },
+    {
+      "asset": "XYZS",
+      "ratio": "0.25",
+      "basis_fraction": "0.08"
+    }
+  ],
+  "cash": {
+    "asset": "USD",
+    "ratio": "0.50",
+    "basis_fraction": "0.02"
+  }
+}

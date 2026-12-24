@@ -53,6 +53,9 @@ pub const KINDS: &[&str] = &[
     "fee/1",
     "expense/1",
     "slash/1",
+    "rebase/1",
+    "reorganization/1",
+    "adjustment/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -123,6 +126,15 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "slash/1" => serde_json::from_value::<SlashV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "rebase/1" => serde_json::from_value::<RebaseV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "reorganization/1" => serde_json::from_value::<ReorganizationV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "adjustment/1" => serde_json::from_value::<AdjustmentV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -870,6 +882,151 @@ impl SlashV1 {
             account: account(self.account)?,
             asset: asset(self.asset)?,
             qty: decimal(&self.qty)?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+/// A signed, non-zero decimal: `"5"` more, `"-5"` less.
+fn delta(text: &str) -> Result<core::Delta, FactError> {
+    let (qty, increase) = match text.strip_prefix('-') {
+        Some(rest) => (rest, false),
+        None => (text, true),
+    };
+    Ok(core::Delta {
+        qty: decimal(qty)?,
+        increase,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RebaseV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: String,
+    asset: String,
+    delta: String,
+    evidence: String,
+}
+
+impl RebaseV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::Rebase {
+            account: account(self.account)?,
+            asset: asset(self.asset)?,
+            delta: delta(&self.delta)?,
+            evidence: match self.evidence.as_str() {
+                "balance_diff" => core::Evidence::BalanceDiff,
+                "declared" => core::Evidence::Declared,
+                other => {
+                    return Err(FactError::Invalid(format!(
+                        "unknown rebase evidence {other:?}"
+                    )));
+                }
+            },
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IssuedV1 {
+    asset: String,
+    ratio: String,
+    basis_fraction: Option<String>,
+}
+
+impl IssuedV1 {
+    fn parse(self) -> Result<core::Issued, FactError> {
+        Ok(core::Issued {
+            asset: asset(self.asset)?,
+            ratio: decimal(&self.ratio)?,
+            basis_fraction: self.basis_fraction.as_deref().map(value).transpose()?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReorganizationV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    from: String,
+    outputs: Vec<IssuedV1>,
+    cash: Option<IssuedV1>,
+}
+
+impl ReorganizationV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        if self.outputs.is_empty() || self.outputs.len() > 64 {
+            return Err(FactError::Invalid(
+                "outputs must have 1 to 64 entries".into(),
+            ));
+        }
+        let body = Body::Reorganization {
+            from: asset(self.from)?,
+            outputs: self
+                .outputs
+                .into_iter()
+                .map(IssuedV1::parse)
+                .collect::<Result<_, _>>()?,
+            cash: self.cash.map(IssuedV1::parse).transpose()?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdjustmentV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: String,
+    asset: String,
+    delta: String,
+    reason: String,
+}
+
+impl AdjustmentV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        bounded("reason", &self.reason, 2048)?;
+        let body = Body::Adjustment {
+            account: account(self.account)?,
+            asset: asset(self.asset)?,
+            delta: delta(&self.delta)?,
+            reason: self.reason,
         };
         Common {
             schema_version: self.schema_version,

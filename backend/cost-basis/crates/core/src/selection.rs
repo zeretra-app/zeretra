@@ -43,7 +43,8 @@ impl Selections {
 
 /// The assets a fact can spend from: an exchange's give side and fee (and its get side when the
 /// fee is taken from it, which can exceed what arrives), a transfer out's asset, a fee paid on
-/// its own, an expense's or a slash's asset, and the assets of the fees paid as part of an exchange or a transfer out (§9.4).
+/// its own, an expense's, a slash's or a negative adjustment's asset, and the assets of the fees
+/// paid as part of an exchange or a transfer out (§9.4).
 fn spent_assets<'a>(fact: &'a Fact, fees: &'a Fees) -> Option<BTreeSet<&'a AssetId>> {
     let mut assets = match &fact.body {
         Body::Exchange(x) => {
@@ -56,6 +57,13 @@ fn spent_assets<'a>(fact: &'a Fact, fees: &'a Fees) -> Option<BTreeSet<&'a Asset
         Body::TransferOut(t) => BTreeSet::from([&t.asset]),
         Body::Fee { asset, .. } if !fees.joined.contains(&fact.id) => BTreeSet::from([asset]),
         Body::Expense { asset, .. } | Body::Slash { asset, .. } => BTreeSet::from([asset]),
+        Body::Adjustment {
+            asset,
+            delta: crate::fact::Delta {
+                increase: false, ..
+            },
+            ..
+        } => BTreeSet::from([asset]),
         _ => return None,
     };
     let joined = fees.by_event.get(&fact.id).into_iter().flatten();

@@ -1481,8 +1481,421 @@ fn filings(ops: usize) -> impl Strategy<Value = (Vec<Fact>, Vec<FactId>)> {
     })
 }
 
+/// A rebase or an adjustment of `qty` (more, or less) in `acct`.
+fn changed(
+    name: &str,
+    written: Timestamp,
+    acct: usize,
+    asset: AssetId,
+    qty: Decimal,
+    increase: bool,
+    adjustment: bool,
+) -> Fact {
+    let delta = zeretra_cost_basis_core::Delta { qty, increase };
+    Fact {
+        id: id(name.into()),
+        occurred_at: written,
+        source: "test".into(),
+        source_sequence: None,
+        body: if adjustment {
+            Body::Adjustment {
+                account: account(acct),
+                asset,
+                delta,
+                reason: "test".into(),
+            }
+        } else {
+            Body::Rebase {
+                account: account(acct),
+                asset,
+                delta,
+                evidence: zeretra_cost_basis_core::Evidence::BalanceDiff,
+            }
+        },
+    }
+}
+
+/// The transfer no link explains that a rebase or adjustment is when it can't rescale: the same
+/// ID, time and quantity.
+fn as_transfer(f: &Fact) -> Fact {
+    let (Body::Rebase {
+        account,
+        asset,
+        delta,
+        ..
+    }
+    | Body::Adjustment {
+        account,
+        asset,
+        delta,
+        ..
+    }) = &f.body
+    else {
+        unreachable!("a rebase or an adjustment");
+    };
+    let t = Transfer {
+        account: account.clone(),
+        asset: asset.clone(),
+        qty: delta.qty.clone(),
+    };
+    Fact {
+        body: if delta.increase {
+            Body::TransferIn(t)
+        } else {
+            Body::TransferOut(t)
+        },
+        ..f.clone()
+    }
+}
+
+const RATIOS: [&str; 6] = ["1", "2", "0.5", "1.5", "0.25", "3"];
+/// Basis fractions for XYZ, ABC and the cash: each sums to exactly 1.
+const SPLITS: [[&str; 3]; 5] = [
+    ["0.8", "0.15", "0.05"],
+    ["1", "0", "0"],
+    ["0.5", "0.5", "0"],
+    ["0", "0", "1"],
+    ["0.3333", "0.3333", "0.3334"],
+];
+
+/// A reorganization of XYZ into XYZ and ABC, with USD cash, by `RATIOS` and (when `known`)
+/// `SPLITS`.
+fn reorganize(
+    name: &str,
+    written: Timestamp,
+    ratios: [usize; 3],
+    split: usize,
+    known: bool,
+) -> Fact {
+    let issued = |asset: AssetId, k: usize, ratio: &str| zeretra_cost_basis_core::Issued {
+        asset,
+        ratio: Decimal::parse(ratio).unwrap(),
+        basis_fraction: known
+            .then(|| Decimal::parse_value(SPLITS[split % SPLITS.len()][k]).unwrap()),
+    };
+    Fact {
+        id: id(name.into()),
+        occurred_at: written,
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::Reorganization {
+            from: xyz(),
+            outputs: vec![
+                issued(xyz(), 0, RATIOS[ratios[0] % RATIOS.len()]),
+                issued(abc(), 1, RATIOS[ratios[1] % RATIOS.len()]),
+            ],
+            cash: Some(issued(usd(), 2, ["1.00", "0.50", "2.25"][ratios[2] % 3])),
+        },
+    }
+}
+
+/// Rebases, adjustments and reorganizations at random seconds, for the resume property.
+fn corporate(ops: usize) -> impl Strategy<Value = Vec<Fact>> {
+    let span = ops * 10 + 10;
+    let one = (
+        0usize..3,
+        0..span,
+        0usize..2,
+        1u64..20,
+        any::<bool>(),
+        any::<bool>(),
+        (0usize..6, 0usize..6, 0usize..3),
+        0usize..5,
+    );
+    prop::collection::vec(one, 0..5).prop_map(|picked| {
+        picked
+            .into_iter()
+            .enumerate()
+            .map(
+                |(n, (kind, second, acct, qty, increase, in_usd, (r0, r1, r2), split))| {
+                    let (asset, qty) = if in_usd {
+                        (usd(), cents(qty * 37))
+                    } else {
+                        (xyz(), whole(qty))
+                    };
+                    match kind {
+                        0 => changed(
+                            &format!("rb{n}"),
+                            at(second),
+                            acct,
+                            asset,
+                            qty,
+                            increase,
+                            false,
+                        ),
+                        1 => changed(
+                            &format!("aj{n}"),
+                            at(second),
+                            acct,
+                            asset,
+                            qty,
+                            increase,
+                            true,
+                        ),
+                        _ => {
+                            reorganize(&format!("rg{n}"), at(second), [r0, r1, r2], split, increase)
+                        }
+                    }
+                },
+            )
+            .collect()
+    })
+}
+
+/// Largest remainder, as the engine splits whole units (§5): ties to the first.
+fn decimal_ratio(text: &str) -> BigRational {
+    let (int, frac) = text.split_once('.').unwrap_or((text, ""));
+    let digits: BigInt = format!("{int}{frac}").parse().unwrap();
+    BigRational::new(digits, BigInt::from(10u64.pow(frac.len() as u32)))
+}
+
+fn shares(total: &BigInt, weights: &[BigInt]) -> Vec<BigInt> {
+    let sum: BigInt = weights.iter().sum();
+    let exact: Vec<BigRational> = weights
+        .iter()
+        .map(|w| BigRational::new(total * w, sum.clone()))
+        .collect();
+    let mut out: Vec<BigInt> = exact.iter().map(|e| e.floor().to_integer()).collect();
+    let mut extra: BigInt = total - out.iter().sum::<BigInt>();
+    let mut order: Vec<usize> = (0..exact.len()).collect();
+    order.sort_by(|&a, &b| {
+        (&exact[b] - exact[b].floor())
+            .cmp(&(&exact[a] - exact[a].floor()))
+            .then(a.cmp(&b))
+    });
+    for i in order {
+        if extra == BigInt::from(0) {
+            break;
+        }
+        out[i] += 1;
+        extra -= 1;
+    }
+    out
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// An adjustment is a transfer no link explains (§9.8): more is a dangling transfer in (a
+    /// declaration supplies its basis the same way), less a dangling transfer out, with the same
+    /// ID, time and quantity: every output is the same.
+    #[test]
+    fn an_adjustment_is_a_transfer_nothing_explains(
+        (ops, picks) in history(None, true, true).prop_flat_map(|ops| {
+            let n = ops.len();
+            (Just(ops), prop::collection::vec(
+                (0..n * 10 + 10, 0usize..2, 1u64..20, any::<bool>(), any::<bool>(), prop::option::of(0u64..50_000)),
+                1..5,
+            ))
+        }),
+        method in method(),
+    ) {
+        let mut with = facts(&ops);
+        let mut without = facts(&ops);
+        for (n, (second, acct, qty, in_usd, increase, declared)) in picks.into_iter().enumerate() {
+            let (asset, qty) = if in_usd { (usd(), cents(qty * 37)) } else { (xyz(), whole(qty)) };
+            let name = format!("aj{n}");
+            let a = changed(&name, half_after(second), acct, asset, qty, increase, true);
+            without.push(as_transfer(&a));
+            with.push(a);
+            if let (true, Some(cost)) = (increase, declared) {
+                let d = declaration(&format!("dj{n}"), &id(name), cost, None, at(second));
+                with.push(d.clone());
+                without.push(d);
+            }
+        }
+        prop_assert_eq!(run(method, with), run(method, without));
+    }
+
+    /// A rebase rescales its scope (§9.6): up to it nothing changes; at it, the scope holds the
+    /// new balance, each origin its share by largest remainder (an origin with none is gone),
+    /// at exactly the scope's cost before, with no realization or diagnostic, and every other
+    /// scope is untouched. When it can't rescale (the reporting currency, a blocked scope,
+    /// nothing held, nothing left) it's exactly a transfer no link explains.
+    #[test]
+    fn a_rebase_rescales_or_is_a_transfer(
+        ops in history(None, true, true),
+        method in method(),
+        when in any::<prop::sample::Index>(),
+        acct in 0usize..2,
+        qty in 1u64..20,
+        increase in any::<bool>(),
+        in_usd in prop::bool::weighted(0.2),
+    ) {
+        let instant = half_after(when.index(ops.len() * 10 + 10));
+        let (asset, change) = if in_usd { (usd(), BigInt::from(qty * 37)) } else { (xyz(), BigInt::from(qty)) };
+        let decimal = if in_usd { cents(qty * 37) } else { whole(qty) };
+        let rebase = changed("rb", instant.clone(), acct, asset.clone(), decimal, increase, false);
+        let scope = Scope { account: account(acct), asset };
+        let compute_at = |extra: Option<Fact>| {
+            let mut all = facts(&ops);
+            all.extend(extra);
+            let mut req = request(method, all);
+            req.as_of = Some(instant.clone());
+            compute(&req).expect("valid")
+        };
+        let before = compute_at(None);
+        let (qty_before, cost_before) = holdings(&before.checkpoint);
+        let mine: Vec<(String, BigInt)> = qty_before
+            .iter()
+            .filter(|((s, _), q)| *s == scope && **q != BigInt::from(0))
+            .map(|((_, o), q)| (o.clone(), q.clone()))
+            .collect();
+        let held: BigInt = mine.iter().map(|(_, q)| q).sum();
+        let after_qty = if increase { &held + &change } else { &held - &change };
+        let blocked = before.checkpoint.blocked.contains(&scope);
+        if in_usd || blocked || held == BigInt::from(0) || after_qty <= BigInt::from(0) {
+            let mut a = facts(&ops);
+            a.push(rebase.clone());
+            let mut b = facts(&ops);
+            b.push(as_transfer(&rebase));
+            prop_assert_eq!(run(method, a), run(method, b));
+            return Ok(());
+        }
+        let after = compute_at(Some(rebase));
+        prop_assert_eq!(&after.realizations, &before.realizations);
+        prop_assert_eq!(&after.diagnostics, &before.diagnostics);
+        let (qty_after, cost_after) = holdings(&after.checkpoint);
+        for ((s, o), q) in &qty_before {
+            if *s != scope {
+                prop_assert_eq!(qty_after.get(&(s.clone(), o.clone())), Some(q));
+            }
+        }
+        for (s, c) in &cost_before {
+            prop_assert_eq!(cost_after.get(s), Some(c), "{:?}", s);
+        }
+        let weights: Vec<BigInt> = mine.iter().map(|(_, q)| q.clone()).collect();
+        let expected: BTreeMap<String, BigInt> = mine
+            .iter()
+            .zip(shares(&after_qty, &weights))
+            .filter(|(_, q)| *q != BigInt::from(0))
+            .map(|((o, _), q)| (o.clone(), q))
+            .collect();
+        let actual: BTreeMap<String, BigInt> = qty_after
+            .iter()
+            .filter(|((s, _), q)| *s == scope && **q != BigInt::from(0))
+            .map(|((_, o), q)| (o.clone(), q.clone()))
+            .collect();
+        prop_assert_eq!(actual, expected);
+    }
+
+    /// A reorganization divides exactly (§9.7): each account's XYZ is replaced by floor(Q ×
+    /// ratio) of each output, the cash is realized against what it pays, and every cost is
+    /// conserved: the outputs' new cost plus the realized basis is exactly the XYZ cost before;
+    /// when every part issues something, each takes exactly its fraction. Without fractions every
+    /// output's cost and the realized basis are unknown.
+    #[test]
+    fn a_reorganization_divides_exactly(
+        ops in history(None, true, true),
+        method in method(),
+        when in any::<prop::sample::Index>(),
+        ratios in (0usize..6, 0usize..6, 0usize..3),
+        split in 0usize..5,
+        known in prop::bool::weighted(0.8),
+    ) {
+        let instant = half_after(when.index(ops.len() * 10 + 10));
+        let ratios = [ratios.0, ratios.1, ratios.2];
+        let reorg = reorganize("rg", instant.clone(), ratios, split, known);
+        let compute_at = |extra: Option<Fact>| {
+            let mut all = facts(&ops);
+            all.extend(extra);
+            let mut req = request(method, all);
+            req.as_of = Some(instant.clone());
+            compute(&req).expect("valid")
+        };
+        let before = compute_at(None);
+        let after = compute_at(Some(reorg));
+        prop_assert_eq!(&after.realizations[..before.realizations.len()], &before.realizations[..]);
+        let realized = &after.realizations[before.realizations.len()..];
+        prop_assert!(realized.iter().all(|r| r.event == id("rg".into())));
+        let (qty_before, cost_before) = holdings(&before.checkpoint);
+        let (qty_after, cost_after) = holdings(&after.checkpoint);
+        let total = |q: &BTreeMap<(Scope, String), BigInt>, s: &Scope| -> BigInt {
+            q.iter().filter(|((x, _), _)| x == s).map(|(_, v)| v).sum()
+        };
+        let ratio = |r: &str| decimal_ratio(r);
+        let fractions = SPLITS[split % SPLITS.len()].map(decimal_ratio);
+        let zero = BigRational::from_integer(0.into());
+        for a in 0..2 {
+            let at_scope = |asset: AssetId| Scope { account: account(a), asset };
+            let (x, b, u) = (at_scope(xyz()), at_scope(abc()), at_scope(usd()));
+            let blocked = |s: &Scope| before.checkpoint.blocked.contains(s);
+            let held = total(&qty_before, &x);
+            if blocked(&x) || held == BigInt::from(0) {
+                continue;
+            }
+            let issue = |r: BigRational, scale: u32| -> BigInt {
+                (BigRational::from_integer(held.clone()) * r * BigRational::from_integer(BigInt::from(10u32.pow(scale)))).floor().to_integer()
+            };
+            let to_xyz = issue(ratio(RATIOS[ratios[0]]), 0);
+            let to_abc = issue(ratio(RATIOS[ratios[1]]), 0);
+            let cash = issue(ratio(["1.00", "0.50", "2.25"][ratios[2]]), 2);
+            prop_assert_eq!(total(&qty_after, &x), to_xyz.clone());
+            if !blocked(&b) {
+                prop_assert_eq!(total(&qty_after, &b), total(&qty_before, &b) + &to_abc);
+            }
+            if !blocked(&u) {
+                prop_assert_eq!(total(&qty_after, &u), total(&qty_before, &u) + &cash);
+            }
+            // Every origin issued was held.
+            for ((s, o), q) in &qty_after {
+                if (*s == x || *s == b) && *q != BigInt::from(0) && qty_before.get(&(s.clone(), o.clone())) != Some(q) {
+                    prop_assert!(qty_before.contains_key(&(x.clone(), o.clone())), "{} wasn't held", o);
+                }
+            }
+            let r = realized.iter().find(|r| r.scope == x);
+            prop_assert_eq!(r.is_some(), cash != BigInt::from(0));
+            if let Some(r) = r {
+                prop_assert_eq!(&r.qty, &held);
+                prop_assert_eq!(r.proceeds.as_ref().map(|p| p.exact.clone()), Some(BigRational::new(cash.clone(), 100.into())));
+            }
+            let basis = r.map(|r| r.basis.as_ref().map(|b| b.exact.clone()));
+            if !known {
+                if to_xyz != BigInt::from(0) {
+                    prop_assert_eq!(cost_after.get(&x).cloned().flatten(), None);
+                }
+                if let Some(b) = basis {
+                    prop_assert_eq!(b, None);
+                }
+                continue;
+            }
+            let (Some(old), true) = (cost_before[&x].clone(), !blocked(&b) && !blocked(&u)) else {
+                continue;
+            };
+            let new_xyz = cost_after.get(&x).cloned().flatten().unwrap_or(zero.clone());
+            let new_abc = match (cost_after.get(&b).cloned().flatten(), cost_before.get(&b).cloned().unwrap_or(Some(zero.clone()))) {
+                (Some(a), Some(b)) => a - b,
+                _ => continue,
+            };
+            let basis = basis.flatten().unwrap_or(zero.clone());
+            let issued = [&to_xyz, &to_abc, &cash].iter().zip(&fractions).filter(|(q, f)| ***q != BigInt::from(0) && **f != zero).count();
+            if issued == 0 {
+                continue; // nothing to receive it: the cost leaves tracking
+            }
+            prop_assert_eq!(&new_xyz + &new_abc + &basis, old.clone());
+            if [&to_xyz, &to_abc, &cash].iter().all(|q| **q != BigInt::from(0)) {
+                prop_assert_eq!(new_xyz, &old * &fractions[0]);
+                prop_assert_eq!(new_abc, &old * &fractions[1]);
+                prop_assert_eq!(basis, &old * &fractions[2]);
+            }
+        }
+    }
+
+    /// Resuming equals computing from zero with rebases, adjustments and reorganizations at any
+    /// second, on either side of a cut.
+    #[test]
+    fn resume_equals_full_with_corporate_actions(
+        (ops, actions) in history(None, true, true)
+            .prop_flat_map(|ops| { let n = ops.len(); (Just(ops), corporate(n)) }),
+        method in method(),
+        picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let mut all = facts(&ops);
+        all.extend(actions);
+        let full = run(method, all.clone());
+        prop_assert_eq!(in_pieces(method, &all, &cuts(&ops, &picks), minimal), full);
+    }
 
     /// A switch converts exactly (§10.1): up to it, nothing changes; at it, every open cost
     /// outside the new currency is multiplied by the rate (in a blocked scope, nothing is), and
@@ -2960,4 +3373,71 @@ fn elections_that_cant_take_effect_are_refused() {
     );
     assert_eq!(result.checkpoint.currency, usd());
     assert!(result.filing.is_empty());
+}
+
+/// A reorganization that can't divide its basis exactly, or names an asset twice, is refused
+/// (§9.7).
+#[test]
+fn reorganizations_that_cant_divide_are_refused() {
+    let issued = |asset: AssetId, fraction: Option<&str>| zeretra_cost_basis_core::Issued {
+        asset,
+        ratio: Decimal::parse("1").unwrap(),
+        basis_fraction: fraction.map(|f| Decimal::parse_value(f).unwrap()),
+    };
+    let reorg = |outputs, cash| Fact {
+        id: id("g".into()),
+        occurred_at: at(0),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::Reorganization {
+            from: xyz(),
+            outputs,
+            cash,
+        },
+    };
+    let result = |outputs, cash| {
+        compute(&request(Method::Fifo, vec![reorg(outputs, cash)]))
+            .map(|_| ())
+            .map_err(|errors| errors.into_iter().map(|e| e.message).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        result(
+            vec![issued(xyz(), None), issued(abc(), None)],
+            Some(issued(usd(), None))
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        result(
+            vec![issued(xyz(), Some("0.7")), issued(abc(), Some("0.3"))],
+            Some(issued(usd(), Some("0")))
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        result(
+            vec![issued(xyz(), Some("0.7")), issued(abc(), Some("0.2"))],
+            None
+        ),
+        Err(vec!["basis fractions must sum to exactly 1".into()])
+    );
+    assert_eq!(
+        result(
+            vec![issued(xyz(), Some("0.7")), issued(abc(), Some("0.3"))],
+            Some(issued(usd(), None))
+        ),
+        Err(vec![
+            "basis fractions are given for every output and the cash, or for none".into()
+        ])
+    );
+    assert_eq!(
+        result(vec![issued(abc(), None), issued(abc(), None)], None),
+        Err(vec!["a reorganization issues each asset once".into()])
+    );
+    assert_eq!(
+        result(vec![issued(abc(), None)], Some(issued(xyz(), None))),
+        Err(vec![
+            "cash must be another asset than the one reorganized".into()
+        ])
+    );
 }

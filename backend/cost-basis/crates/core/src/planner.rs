@@ -16,11 +16,12 @@
 
 use crate::declaration::Declarations;
 use crate::fact::{
-    Amount, AssetId, Body, Exchange, ExchangeKind, ExpenseKind, Fact, FactId, Timestamp, Transfer,
+    AccountId, Amount, AssetId, Body, Delta, Exchange, ExchangeKind, ExpenseKind, Fact, FactId,
+    Issued, Timestamp, Transfer,
 };
 use crate::fee::Fees;
 use crate::model::{Diagnostic, DiagnosticKind, Method, NodeId, Origin, Scope, Severity};
-use crate::number::{apportion, decimal_value, to_units, units_value};
+use crate::number::{apportion, decimal_value, pow10, to_units, units_value};
 use crate::order::Links;
 use crate::plan::{
     Create, ExpenseEntry, Holdings, IncomeEntry, Lot, Plan, Realize, Route, Slice, Source, Spend,
@@ -179,6 +180,7 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
                     qty: lost.clone(),
                     proceeds: Some(BigRational::zero()),
                     override_valued: false,
+                    basis_unknown: false,
                 });
                 let segments = vec![(lost, Route::Disposal(0))];
                 plan.spends.extend(route_parts(&scope, &parts, segments));
@@ -201,6 +203,36 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
             valuation,
             &mut plan,
         ),
+        Body::Rebase {
+            account,
+            asset,
+            delta,
+            ..
+        } => rebase(state, ctx, fact, account, asset, delta, &mut plan),
+        // An unexplained difference is a transfer nothing explains (§9.8): more is an intake of
+        // unknown basis (declarable), less leaves tracking.
+        Body::Adjustment {
+            account,
+            asset,
+            delta,
+            ..
+        } => {
+            let t = Transfer {
+                account: account.clone(),
+                asset: asset.clone(),
+                qty: delta.qty.clone(),
+            };
+            if delta.increase {
+                transfer_in(state, ctx, fact, &t, &mut plan);
+            } else {
+                transfer_out(state, ctx, fact, &t, &mut plan);
+            }
+        }
+        Body::Reorganization {
+            from,
+            outputs,
+            cash,
+        } => reorganization(state, ctx, fact, from, outputs, cash.as_ref(), &mut plan),
         Body::MethodElection { .. }
         | Body::ReportingCurrency { .. }
         | Body::FilingElection { .. } => unreachable!("the core folds elections itself"),
@@ -764,6 +796,7 @@ fn exchange(state: &State, ctx: &Ctx<'_>, fact: &Fact, x: &Exchange, plan: &mut 
                         value.clone()
                     },
                     override_valued,
+                    basis_unknown: false,
                 });
                 realization = Some(r);
                 let mut segments = vec![(give_qty.clone(), Route::Disposal(r))];
@@ -1066,5 +1099,293 @@ fn transfer_in(state: &State, ctx: &Ctx<'_>, fact: &Fact, t: &Transfer, plan: &m
             acquired_at: declared_at.unwrap_or_else(|| fact.occurred_at.clone()),
             fresh,
         });
+    }
+}
+
+/// What `scope` holds.
+fn held(state: &State, scope: &Scope) -> BigInt {
+    match state.holdings.get(scope) {
+        Some(Holdings::Lots(lots)) => lots.iter().map(|l| &l.qty).sum(),
+        Some(Holdings::Pool(pool)) => pool.qty.clone(),
+        None => BigInt::zero(),
+    }
+}
+
+/// A rebase (§9.6): the scope's nodes are rescaled to the new balance, as a carry-over of the
+/// scope into itself: each origin's share by largest remainder, its cost and date kept, its node
+/// named by the rebase (an origin allocated nothing gives its cost to the one allocated the
+/// most). In the reporting currency, whose cost is its quantity, in a blocked scope, and when
+/// nothing is held or nothing would be left, nothing can be rescaled: it's a transfer no link
+/// explains (more is an intake, less leaves tracking).
+fn rebase(
+    state: &State,
+    ctx: &Ctx<'_>,
+    fact: &Fact,
+    account: &AccountId,
+    asset: &AssetId,
+    delta: &Delta,
+    plan: &mut Plan,
+) {
+    let scope = Scope {
+        account: account.clone(),
+        asset: asset.clone(),
+    };
+    let held = held(state, &scope);
+    let change = units(state, asset, &delta.qty);
+    let after = if delta.increase {
+        &held + &change
+    } else {
+        &held - &change
+    };
+    let blocked = state.blocked.contains(&scope);
+    if blocked || state.is_reporting(&scope) || held.is_zero() || !after.is_positive() {
+        let t = Transfer {
+            account: account.clone(),
+            asset: asset.clone(),
+            qty: delta.qty.clone(),
+        };
+        if delta.increase {
+            transfer_in(state, ctx, fact, &t, plan);
+        } else {
+            transfer_out(state, ctx, fact, &t, plan);
+        }
+        return;
+    }
+    let Some(parts) = pick(state, ctx, &scope, &held, fact, plan) else {
+        return;
+    };
+    let mut spends = route_parts(&scope, &parts, vec![(held, Route::Pending)]);
+    let first = plan.creates.len();
+    let groups = carry(&parts, &mut spends, Some(&after), |i| {
+        Route::Into(vec![(first + i, BigInt::from(1))])
+    });
+    for (origin, acquired_at, qty) in groups {
+        plan.creates.push(Create {
+            scope: scope.clone(),
+            id: NodeId {
+                origin,
+                event: Some(fact.id.clone()),
+            },
+            qty,
+            acquired_at,
+            fresh: Some(BigRational::zero()),
+        });
+    }
+    plan.spends.extend(spends);
+}
+
+/// A reorganization (§9.7): every holding of `from`, in every account, is spent whole and
+/// replaced. Each output issues `ratio` per whole unit held, rounded down to whole base units per
+/// scope (`fractional_output` when that drops anything), split across the holding's origins by
+/// largest remainder, each with its date, named by the reorganization; it takes its
+/// `basis_fraction` of each origin's cost (an origin issued nothing gives its share to the one
+/// issued the most). Cash, and an output in the reporting currency, is a partial disposal: its
+/// fraction of the basis is realized against its value. What would go to an output that issues
+/// nothing goes to the others, by fraction. Without fractions every output's cost is unknown.
+fn reorganization(
+    state: &State,
+    ctx: &Ctx<'_>,
+    fact: &Fact,
+    from: &AssetId,
+    outputs: &[Issued],
+    cash: Option<&Issued>,
+    plan: &mut Plan,
+) {
+    let rc = &state.reporting_currency;
+    let issued: Vec<(&Issued, bool)> = outputs
+        .iter()
+        .map(|o| (o, &o.asset == rc))
+        .chain(cash.map(|c| (c, true)))
+        .collect();
+    let known = issued.iter().all(|(o, _)| o.basis_fraction.is_some());
+    let fraction = |o: &Issued| match &o.basis_fraction {
+        Some(f) if known => decimal_value(f),
+        _ => BigRational::from_integer(BigInt::from(1)),
+    };
+    let mut scopes: BTreeSet<&Scope> = state.holdings.keys().filter(|s| &s.asset == from).collect();
+    scopes.extend(state.blocked.iter().filter(|s| &s.asset == from));
+    for scope in scopes {
+        let to = |asset: &AssetId| Scope {
+            account: scope.account.clone(),
+            asset: asset.clone(),
+        };
+        let held = held(state, scope);
+        // A blocked holding, or one waiting for a selection: nothing it issues can be known.
+        let parts = if state.blocked.contains(scope) {
+            None
+        } else if held.is_positive() {
+            pick(state, ctx, scope, &held, fact, plan)
+        } else {
+            continue;
+        };
+        let Some(parts) = parts else {
+            for (o, _) in &issued {
+                let out = to(&o.asset);
+                if !state.blocked.contains(&out) && !plan.block.contains(&out) {
+                    plan.diagnostics.push(diagnostic(
+                        DiagnosticKind::BlockedUpstream,
+                        Severity::Error,
+                        fact,
+                        &out,
+                    ));
+                    plan.block.push(out);
+                }
+            }
+            continue;
+        };
+        let mut groups: BTreeMap<Origin, (Timestamp, BigInt)> = BTreeMap::new();
+        for part in &parts {
+            let entry = groups
+                .entry(part.origin.clone())
+                .or_insert_with(|| (part.acquired_at.clone(), BigInt::zero()));
+            entry.0 = entry.0.clone().min(part.acquired_at.clone());
+            entry.1 += &part.qty;
+        }
+        let weights: Vec<BigInt> = groups.values().map(|(_, q)| q.clone()).collect();
+        let origins: Vec<&Origin> = groups.keys().collect();
+        let held_units = units_value(&held, state.scale(from));
+        // For each output that issues something: its fraction, and its route per origin.
+        let mut receivers: Vec<(BigRational, Vec<Route>)> = Vec::new();
+        let mut realized: Option<usize> = None;
+        let mut proceeds = Some(BigRational::zero());
+        let mut override_valued = false;
+        for (o, is_cash) in &issued {
+            let out = to(&o.asset);
+            let scale = state.scale(&o.asset);
+            let exact =
+                &held_units * decimal_value(&o.ratio) * BigRational::from_integer(pow10(scale));
+            let qty = exact.floor().to_integer();
+            if BigRational::from_integer(qty.clone()) != exact {
+                plan.diagnostics.push(diagnostic(
+                    DiagnosticKind::FractionalOutput,
+                    Severity::Warning,
+                    fact,
+                    &out,
+                ));
+            }
+            if !qty.is_positive() {
+                continue;
+            }
+            let blocked = state.blocked.contains(&out) || plan.block.contains(&out);
+            if *is_cash {
+                let value = if &o.asset == rc {
+                    Some(reporting_value(state, &qty))
+                } else {
+                    match ctx.prices.price(&fact.id, &o.asset, rc) {
+                        Priced::Known { value, by_user } => {
+                            override_valued |= by_user;
+                            Some(units_value(&qty, scale) * value)
+                        }
+                        unpriced => {
+                            missing_price(unpriced, fact, &out, Some(&qty), plan);
+                            None
+                        }
+                    }
+                };
+                proceeds = match (proceeds, &value) {
+                    (Some(p), Some(v)) => Some(p + v),
+                    _ => None,
+                };
+                if !blocked {
+                    plan.creates.push(Create {
+                        scope: out,
+                        id: NodeId {
+                            origin: Origin::Fact(fact.id.clone()),
+                            event: None,
+                        },
+                        qty,
+                        acquired_at: fact.occurred_at.clone(),
+                        fresh: value,
+                    });
+                }
+                let r = *realized.get_or_insert_with(|| {
+                    plan.realize.push(Realize {
+                        scope: scope.clone(),
+                        qty: held.clone(),
+                        proceeds: None,
+                        override_valued: false,
+                        basis_unknown: !known,
+                    });
+                    plan.realize.len() - 1
+                });
+                receivers.push((fraction(o), vec![Route::Disposal(r); origins.len()]));
+                continue;
+            }
+            if blocked {
+                receivers.push((fraction(o), vec![Route::External; origins.len()]));
+                continue;
+            }
+            if !known {
+                let mut d = diagnostic(DiagnosticKind::UnknownBasis, Severity::Error, fact, &out);
+                d.qty = Some(qty.clone());
+                plan.diagnostics.push(d);
+            }
+            let alloc = apportion(&qty, &weights);
+            let first = plan.creates.len();
+            let mut index = Vec::new();
+            for ((origin, (at, _)), q) in groups.iter().zip(&alloc) {
+                if q.is_positive() {
+                    index.push(Some(plan.creates.len()));
+                    plan.creates.push(Create {
+                        scope: out.clone(),
+                        id: NodeId {
+                            origin: origin.clone(),
+                            event: Some(fact.id.clone()),
+                        },
+                        qty: q.clone(),
+                        acquired_at: at.clone(),
+                        fresh: known.then(BigRational::zero),
+                    });
+                } else {
+                    index.push(None);
+                }
+            }
+            // An origin issued nothing gives its share to the one issued the most.
+            let largest = first
+                + (0..plan.creates.len() - first)
+                    .min_by_key(|&i| (Reverse(&plan.creates[first + i].qty), i))
+                    .expect("something was issued");
+            let routes = index
+                .into_iter()
+                .map(|n| Route::Into(vec![(n.unwrap_or(largest), BigInt::from(1))]))
+                .collect();
+            receivers.push((fraction(o), routes));
+        }
+        if let Some(r) = realized {
+            plan.realize[r].proceeds = proceeds;
+            plan.realize[r].override_valued = override_valued;
+        }
+        // Weights on one denominator; nothing to receive the cost: it leaves tracking.
+        let denominator: BigInt = receivers.iter().map(|(f, _)| f.denom().clone()).product();
+        let receivers: Vec<(BigInt, Vec<Route>)> = receivers
+            .into_iter()
+            .map(|(f, routes)| {
+                (
+                    (f * BigRational::from_integer(denominator.clone())).to_integer(),
+                    routes,
+                )
+            })
+            .filter(|(w, _)| w.is_positive())
+            .collect();
+        let mut spends = route_parts(scope, &parts, vec![(held.clone(), Route::Pending)]);
+        for (part, spend) in parts.iter().zip(spends.iter_mut()) {
+            let i = origins
+                .iter()
+                .position(|o| **o == part.origin)
+                .expect("grouped");
+            for slice in &mut spend.slices {
+                slice.to = if receivers.is_empty() {
+                    Route::External
+                } else {
+                    Route::Split(
+                        receivers
+                            .iter()
+                            .map(|(w, routes)| (routes[i].clone(), w.clone()))
+                            .collect(),
+                    )
+                };
+            }
+        }
+        plan.spends.extend(spends);
     }
 }

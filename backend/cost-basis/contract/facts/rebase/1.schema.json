@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:rebase:1",
+  "title": "rebase/1",
+  "description": "A rebasing token's balance changes with no trade (docs/cost-basis-model.md §9.6). The scope's lots are rescaled to the new balance: each origin's quantity in proportion (whole base units, largest remainder), its cost and date kept; no income and no realization. In the reporting currency, or when nothing is held or nothing would be left, it's a transfer no link explains: more arrives at unknown basis (the reporting currency at its quantity), less leaves tracking.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "rebase/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "account": {
+      "$ref": "urn:zeretra:facts:common#/$defs/account"
+    },
+    "asset": {
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "delta": {
+      "description": "The change of balance, in whole units of the asset: negative for a decrease.",
+      "$ref": "urn:zeretra:facts:common#/$defs/signed_quantity"
+    },
+    "evidence": {
+      "description": "How it's known: inferred from a balance difference, or declared. The engine treats both alike.",
+      "enum": [
+        "balance_diff",
+        "declared"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "account",
+    "asset",
+    "delta",
+    "evidence"
+  ],
+  "additionalProperties": false
+}

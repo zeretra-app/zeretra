@@ -1,0 +1,310 @@
+{
+  "description": "A reorganization of a blocked holding blocks every scope it would issue into; what it would issue into a blocked scope leaves tracking.",
+  "book": {
+    "method": "spec_id",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    },
+    {
+      "id": "SPN",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "200.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "XYZ",
+        "qty": "5"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "opening_balance/1",
+      "id": "f4",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "account": "acct-2",
+      "asset": "XYZ",
+      "qty": "4",
+      "basis": {
+        "asset": "USD",
+        "qty": "80.00"
+      }
+    },
+    {
+      "schema_version": "opening_balance/1",
+      "id": "f5",
+      "occurred_at": "2026-01-01T01:00:00.000000Z",
+      "source": "user",
+      "account": "acct-2",
+      "asset": "SPN",
+      "qty": "3",
+      "basis": {
+        "asset": "USD",
+        "qty": "30.00"
+      }
+    },
+    {
+      "schema_version": "opening_balance/1",
+      "id": "f6",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "user",
+      "account": "acct-2",
+      "asset": "SPN",
+      "qty": "2",
+      "basis": {
+        "asset": "USD",
+        "qty": "40.00"
+      }
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f7",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "give": {
+        "asset": "SPN",
+        "qty": "1"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "15.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "reorganization/1",
+      "id": "g1",
+      "occurred_at": "2026-01-10T00:00:00.000000Z",
+      "source": "issuer",
+      "from": "XYZ",
+      "outputs": [
+        {
+          "asset": "XYZ",
+          "ratio": "1",
+          "basis_fraction": "0.7"
+        },
+        {
+          "asset": "SPN",
+          "ratio": "0.5",
+          "basis_fraction": "0.2"
+        }
+      ],
+      "cash": {
+        "asset": "USD",
+        "ratio": "2.50",
+        "basis_fraction": "0.1"
+      }
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "200.00",
+        "proceeds": "200.00",
+        "basis": "200.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "200.00",
+            "cost": "200.00"
+          }
+        ]
+      },
+      {
+        "event": "g1",
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "4",
+        "proceeds": "10.00",
+        "basis": "8.00",
+        "gain": "2.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f4"
+            },
+            "qty": "4",
+            "cost": "8.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f7"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "15.00",
+        "cost": "15.00",
+        "acquired_at": "2026-01-04T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "g1"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "10.00",
+        "cost": "10.00",
+        "acquired_at": "2026-01-10T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f4",
+          "event": "g1"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "4",
+        "cost": "56.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "pending_selection",
+        "severity": "error",
+        "at": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        }
+      },
+      {
+        "kind": "pending_selection",
+        "severity": "error",
+        "at": "f7",
+        "scope": {
+          "account": "acct-2",
+          "asset": "SPN"
+        }
+      },
+      {
+        "kind": "blocked_upstream",
+        "severity": "error",
+        "at": "g1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "SPN"
+        }
+      },
+      {
+        "kind": "blocked_upstream",
+        "severity": "error",
+        "at": "g1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        }
+      }
+    ]
+  }
+}

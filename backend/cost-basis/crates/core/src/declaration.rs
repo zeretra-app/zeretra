@@ -25,7 +25,8 @@ pub(crate) struct Declarations {
 }
 
 /// Whether a declaration may name `intake`: it must have quantity of unknown basis (a `TransferIn`
-/// that no link explains in full, or an `OpeningBalance` without a basis), and a declared date
+/// that no link explains in full, an `OpeningBalance` without a basis, or a positive
+/// `Adjustment`), and a declared date
 /// must not replace the intake's own or come after it.
 fn declarable(
     intake: &Fact,
@@ -53,6 +54,7 @@ fn declarable(
             acquired_at: own,
             ..
         } => own.is_none() || acquired_at.is_none(),
+        Body::Adjustment { delta, .. } => delta.increase,
         _ => false,
     }
 }

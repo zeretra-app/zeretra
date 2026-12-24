@@ -1,0 +1,374 @@
+{
+  "description": "A spin-off with cash: each holding is replaced by the kept asset and the spun-off one, each origin keeping its date and taking its basis fraction; the cash is a partial disposal of its fraction; an output between whole units is rounded down with fractional_output.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    },
+    {
+      "id": "SPN",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "10000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "700.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "7"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "450.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "3"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "opening_balance/1",
+      "id": "f3",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "user",
+      "account": "acct-2",
+      "asset": "XYZ",
+      "qty": "5",
+      "basis": {
+        "asset": "USD",
+        "qty": "250.00"
+      }
+    },
+    {
+      "schema_version": "reorganization/1",
+      "id": "g1",
+      "occurred_at": "2026-01-10T00:00:00.000000Z",
+      "source": "issuer",
+      "from": "XYZ",
+      "outputs": [
+        {
+          "asset": "XYZ",
+          "ratio": "1",
+          "basis_fraction": "0.8"
+        },
+        {
+          "asset": "SPN",
+          "ratio": "0.5",
+          "basis_fraction": "0.15"
+        }
+      ],
+      "cash": {
+        "asset": "USD",
+        "ratio": "2.00",
+        "basis_fraction": "0.05"
+      }
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f4",
+      "occurred_at": "2026-01-12T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "SPN",
+        "qty": "4"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "700.00",
+        "proceeds": "700.00",
+        "basis": "700.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "700.00",
+            "cost": "700.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "450.00",
+        "proceeds": "450.00",
+        "basis": "450.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "450.00",
+            "cost": "450.00"
+          }
+        ]
+      },
+      {
+        "event": "g1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "10",
+        "proceeds": "20.00",
+        "basis": "57.50",
+        "gain": "-37.50",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "7",
+            "cost": "35.00"
+          },
+          {
+            "node": {
+              "origin": "f2"
+            },
+            "qty": "3",
+            "cost": "22.50"
+          }
+        ]
+      },
+      {
+        "event": "g1",
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "5",
+        "proceeds": "10.00",
+        "basis": "12.50",
+        "gain": "-2.50",
+        "edges": [
+          {
+            "node": {
+              "origin": "f3"
+            },
+            "qty": "5",
+            "cost": "12.50"
+          }
+        ]
+      },
+      {
+        "event": "f4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "SPN"
+        },
+        "currency": "USD",
+        "qty": "4",
+        "proceeds": "100.00",
+        "basis": "105.00",
+        "gain": "-5.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1",
+              "event": "g1"
+            },
+            "qty": "4",
+            "cost": "105.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f2",
+          "event": "g1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "SPN"
+        },
+        "currency": "USD",
+        "qty": "1",
+        "cost": "67.50",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "8850.00",
+        "cost": "8850.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "g1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "20.00",
+        "cost": "20.00",
+        "acquired_at": "2026-01-10T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "cost": "100.00",
+        "acquired_at": "2026-01-12T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "g1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "7",
+        "cost": "560.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2",
+          "event": "g1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "3",
+        "cost": "360.00",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f3",
+          "event": "g1"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "SPN"
+        },
+        "currency": "USD",
+        "qty": "2",
+        "cost": "37.50",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "g1"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "10.00",
+        "cost": "10.00",
+        "acquired_at": "2026-01-10T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f3",
+          "event": "g1"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "5",
+        "cost": "200.00",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "fractional_output",
+        "severity": "warning",
+        "at": "g1",
+        "scope": {
+          "account": "acct-2",
+          "asset": "SPN"
+        }
+      }
+    ]
+  }
+}

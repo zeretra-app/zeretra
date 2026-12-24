@@ -1,0 +1,161 @@
+{
+  "description": "A dismissed late adjustment is carried into the next open period, like any event that moves quantity.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "XYZ",
+      "scale": 0
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "period_definition/1",
+      "id": "p1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-01-01T00:00:00.000000Z",
+      "end": "2026-02-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "adjustment/1",
+      "id": "a1",
+      "occurred_at": "2026-01-20T00:00:00.000000Z",
+      "source": "user",
+      "account": "acct-1",
+      "asset": "XYZ",
+      "delta": "-3",
+      "reason": "Reconciled against the exchange's balance."
+    },
+    {
+      "schema_version": "period_close/1",
+      "id": "c1",
+      "occurred_at": "2026-02-05T00:00:00.000000Z",
+      "source": "user",
+      "period": "p1"
+    },
+    {
+      "schema_version": "dismiss/1",
+      "id": "d1",
+      "occurred_at": "2026-02-12T00:00:00.000000Z",
+      "source": "user",
+      "fact": "a1",
+      "reason": "Reviewed: keep the closed books."
+    }
+  ],
+  "recorded_at": {
+    "p1": "2026-01-01T00:00:00.000000Z",
+    "f0": "2026-01-01T00:00:00.000000Z",
+    "f1": "2026-01-02T00:00:00.000000Z",
+    "a1": "2026-02-10T00:00:00.000000Z",
+    "c1": "2026-02-05T00:00:00.000000Z",
+    "d1": "2026-02-12T00:00:00.000000Z"
+  },
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "900.00",
+        "cost": "900.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "a1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "7",
+        "cost": "70.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "carried_forward",
+        "severity": "warning",
+        "at": "a1"
+      },
+      {
+        "kind": "left_tracking",
+        "severity": "warning",
+        "at": "a1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "qty": "3"
+      }
+    ]
+  }
+}

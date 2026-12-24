@@ -39,7 +39,8 @@ pub(crate) enum Priced {
 
 /// The kinds an observation may price: an exchange's value, an income's fair value, the basis
 /// of an intake given in another currency (an opening balance's, or a transfer in's declared
-/// cost), or the rate a reporting currency changes at (§10.1).
+/// cost, or a positive adjustment's), the rate a reporting currency changes at (§10.1), or the
+/// cash a reorganization pays (§9.7).
 fn priceable(fact: &Fact) -> bool {
     matches!(
         fact.body,
@@ -48,6 +49,8 @@ fn priceable(fact: &Fact) -> bool {
             | Body::OpeningBalance { .. }
             | Body::TransferIn(_)
             | Body::ReportingCurrency { .. }
+            | Body::Adjustment { .. }
+            | Body::Reorganization { .. }
     )
 }
 

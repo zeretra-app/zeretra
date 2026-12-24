@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:adjustment:1",
+  "title": "adjustment/1",
+  "description": "An accepted quantity difference no fact explains (docs/cost-basis-model.md §9.8). More is an intake of unknown basis, which a basis_declaration may supply (the reporting currency's is its quantity); less is spent by the method and leaves tracking, with no gain or loss: the cause is unknown.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "adjustment/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "account": {
+      "$ref": "urn:zeretra:facts:common#/$defs/account"
+    },
+    "asset": {
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "delta": {
+      "description": "The difference, in whole units of the asset: negative for less.",
+      "$ref": "urn:zeretra:facts:common#/$defs/signed_quantity"
+    },
+    "reason": {
+      "description": "For people; the engine doesn't read it.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "account",
+    "asset",
+    "delta",
+    "reason"
+  ],
+  "additionalProperties": false
+}

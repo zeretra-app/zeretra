@@ -1,0 +1,9 @@
+{
+  "schema_version": "adjustment/1",
+  "id": "user:adjust:1",
+  "occurred_at": "2026-04-01T00:00:00.000000Z",
+  "source": "oracle",
+  "account": "wallet-1",
+  "asset": "ETH",
+  "delta": "1"
+}

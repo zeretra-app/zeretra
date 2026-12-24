@@ -49,6 +49,9 @@ fn event(body: &Body) -> bool {
             | Body::Fee { .. }
             | Body::Expense { .. }
             | Body::Slash { .. }
+            | Body::Rebase { .. }
+            | Body::Reorganization { .. }
+            | Body::Adjustment { .. }
     )
 }
 

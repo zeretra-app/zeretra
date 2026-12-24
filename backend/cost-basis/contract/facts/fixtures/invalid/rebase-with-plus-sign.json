@@ -1,0 +1,10 @@
+{
+  "schema_version": "rebase/1",
+  "id": "oracle:rebase:1",
+  "occurred_at": "2026-04-01T00:00:00.000000Z",
+  "source": "oracle",
+  "account": "wallet-1",
+  "asset": "AMPL",
+  "delta": "+5",
+  "evidence": "declared"
+}

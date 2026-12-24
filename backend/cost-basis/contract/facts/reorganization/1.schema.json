@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:reorganization:1",
+  "title": "reorganization/1",
+  "description": "A corporate or protocol action replacing every holding of an asset, in every account: a split, reverse split, merger, migration or spin-off (docs/cost-basis-model.md §9.7). Each output issues ratio per whole unit held, rounded down to whole base units per scope (fractional_output when that drops anything: the cash in lieu is its own exchange), keeping each origin's date and taking its basis_fraction of the basis. Cash (and an output in the reporting currency) is a partial disposal: its fraction of the basis is realized against its value. Each asset is issued once, cash is never the asset reorganized, and the fractions are all given and sum to 1, or none is: otherwise the input is refused.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "reorganization/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "from": {
+      "description": "The asset reorganized: every holding of it is spent whole.",
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "outputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "asset": {
+            "$ref": "urn:zeretra:facts:common#/$defs/asset"
+          },
+          "ratio": {
+            "description": "Whole units issued per whole unit of the asset reorganized.",
+            "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+          },
+          "basis_fraction": {
+            "description": "The share of the basis it takes, from 0 to 1. Given for every output and the cash, summing to exactly 1, or for none (every output's cost is then unknown).",
+            "$ref": "urn:zeretra:facts:common#/$defs/quantity"
+          }
+        },
+        "required": [
+          "asset",
+          "ratio"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 64
+    },
+    "cash": {
+      "type": "object",
+      "properties": {
+        "asset": {
+          "$ref": "urn:zeretra:facts:common#/$defs/asset"
+        },
+        "ratio": {
+          "description": "Whole units issued per whole unit of the asset reorganized.",
+          "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+        },
+        "basis_fraction": {
+          "description": "The share of the basis it takes, from 0 to 1. Given for every output and the cash, summing to exactly 1, or for none (every output's cost is then unknown).",
+          "$ref": "urn:zeretra:facts:common#/$defs/quantity"
+        }
+      },
+      "required": [
+        "asset",
+        "ratio"
+      ],
+      "additionalProperties": false,
+      "description": "Cash paid with it (boot), per whole unit held."
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "from",
+    "outputs"
+  ],
+  "additionalProperties": false
+}

@@ -30,8 +30,9 @@ pub use checkpoint::{
     CheckpointTransit, TransitPart, facts_to_resume,
 };
 pub use fact::{
-    AccountId, Amount, AssetId, Body, Decimal, Exchange, ExchangeKind, ExpenseKind, Fact, FactId,
-    IncomeKind, Observer, PeriodKind, Selected, Sequence, Timestamp, Transfer,
+    AccountId, Amount, AssetId, Body, Decimal, Delta, Evidence, Exchange, ExchangeKind,
+    ExpenseKind, Fact, FactId, IncomeKind, Issued, Observer, PeriodKind, Selected, Sequence,
+    Timestamp, Transfer,
 };
 pub use model::{
     Book, ComputeRequest, ComputeResult, Diagnostic, DiagnosticKind, Edge, Expense, Holding,
@@ -413,6 +414,55 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
                 }
             }
             Body::ReportingCurrency { currency, .. } => check(currency, None),
+            Body::Rebase { asset, delta, .. } | Body::Adjustment { asset, delta, .. } => {
+                check(asset, Some(&delta.qty));
+            }
+            Body::Reorganization {
+                from,
+                outputs,
+                cash,
+            } => {
+                let issued: Vec<&Issued> = outputs.iter().chain(cash).collect();
+                check(from, None);
+                for o in &issued {
+                    check(&o.asset, None);
+                }
+                // Each asset issued once, so every output's nodes have their own scope; cash in
+                // the asset reorganized would be an output.
+                let assets: BTreeSet<&AssetId> = issued.iter().map(|o| &o.asset).collect();
+                if assets.len() != issued.len() {
+                    error(
+                        Some(&fact.id),
+                        "a reorganization issues each asset once".into(),
+                    );
+                }
+                if cash.as_ref().is_some_and(|c| &c.asset == from) {
+                    error(
+                        Some(&fact.id),
+                        "cash must be another asset than the one reorganized".into(),
+                    );
+                }
+                // The basis is divided exactly, or not at all (§9.7).
+                let given: Vec<_> = issued
+                    .iter()
+                    .filter_map(|o| o.basis_fraction.as_ref())
+                    .collect();
+                if given.len() == issued.len() {
+                    let sum: BigRational = given.iter().map(|f| number::decimal_value(f)).sum();
+                    if sum != BigRational::from_integer(1.into()) {
+                        error(
+                            Some(&fact.id),
+                            "basis fractions must sum to exactly 1".into(),
+                        );
+                    }
+                } else if !given.is_empty() {
+                    error(
+                        Some(&fact.id),
+                        "basis fractions are given for every output and the cash, or for none"
+                            .into(),
+                    );
+                }
+            }
             Body::FilingElection { .. } => {}
             Body::OpeningBalance {
                 asset,

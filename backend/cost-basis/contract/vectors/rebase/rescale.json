@@ -1,0 +1,260 @@
+{
+  "description": "A rebase rescales every lot of the scope in proportion (largest remainder in base units), keeping cost and dates; one of the reporting currency arrives at its quantity; one beyond what's held leaves tracking, with a shortfall.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "AMPL",
+      "scale": 2
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "AMPL",
+        "qty": "100.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "60.00"
+      },
+      "get": {
+        "asset": "AMPL",
+        "qty": "50.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "rebase/1",
+      "id": "r1",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "oracle",
+      "account": "acct-1",
+      "asset": "AMPL",
+      "delta": "15.00",
+      "evidence": "balance_diff"
+    },
+    {
+      "schema_version": "rebase/1",
+      "id": "r2",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "oracle",
+      "account": "acct-1",
+      "asset": "AMPL",
+      "delta": "-0.01",
+      "evidence": "balance_diff"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-01-06T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "AMPL",
+        "qty": "120.00"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "150.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "rebase/1",
+      "id": "r3",
+      "occurred_at": "2026-01-07T00:00:00.000000Z",
+      "source": "oracle",
+      "account": "acct-1",
+      "asset": "USD",
+      "delta": "5.00",
+      "evidence": "declared"
+    },
+    {
+      "schema_version": "rebase/1",
+      "id": "r4",
+      "occurred_at": "2026-01-08T00:00:00.000000Z",
+      "source": "oracle",
+      "account": "acct-1",
+      "asset": "AMPL",
+      "delta": "-100.00",
+      "evidence": "balance_diff"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "60.00",
+        "proceeds": "60.00",
+        "basis": "60.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "60.00",
+            "cost": "60.00"
+          }
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "AMPL"
+        },
+        "currency": "USD",
+        "qty": "120.00",
+        "proceeds": "150.00",
+        "basis": "110.92",
+        "gain": "39.08",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1",
+              "event": "r2"
+            },
+            "qty": "109.99",
+            "cost": "100.00"
+          },
+          {
+            "node": {
+              "origin": "f2",
+              "event": "r2"
+            },
+            "qty": "10.01",
+            "cost": "10.92"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "840.00",
+        "cost": "840.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "150.00",
+        "cost": "150.00",
+        "acquired_at": "2026-01-06T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "r3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "5.00",
+        "cost": "5.00",
+        "acquired_at": "2026-01-07T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "shortfall",
+        "severity": "error",
+        "at": "r4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "AMPL"
+        },
+        "qty": "55.01"
+      },
+      {
+        "kind": "left_tracking",
+        "severity": "warning",
+        "at": "r4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "AMPL"
+        },
+        "qty": "100.00"
+      }
+    ]
+  }
+}

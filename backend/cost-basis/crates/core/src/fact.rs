@@ -198,6 +198,32 @@ pub struct Transfer {
     pub qty: Decimal,
 }
 
+/// A signed change of quantity: `qty` more, or (`increase: false`) less.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delta {
+    pub qty: Decimal,
+    pub increase: bool,
+}
+
+/// How a `Rebase` is known. Recorded for people and reconciliation; the engine treats both
+/// alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Evidence {
+    /// Inferred from a balance that changed with no event.
+    BalanceDiff,
+    /// Declared by the token or the user.
+    Declared,
+}
+
+/// What a `Reorganization` issues per whole unit of the asset it replaces: `ratio` whole units of
+/// `asset`, and `basis_fraction` of the basis (all absent: unknown).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issued {
+    pub asset: AssetId,
+    pub ratio: Decimal,
+    pub basis_fraction: Option<Decimal>,
+}
+
 /// What a `PeriodDefinition` is for (§13).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeriodKind {
@@ -337,6 +363,29 @@ pub enum Body {
         regime: String,
         period: FactId,
     },
+    /// A rebasing token's balance changes with no trade (`rebase/1`, §9.6): the scope's nodes are
+    /// rescaled, keeping their cost and dates.
+    Rebase {
+        account: AccountId,
+        asset: AssetId,
+        delta: Delta,
+        evidence: Evidence,
+    },
+    /// Every holding of `from`, in every account, is replaced by `outputs` (and `cash`): a
+    /// split, reverse split, merger, migration or spin-off (`reorganization/1`, §9.7).
+    Reorganization {
+        from: AssetId,
+        outputs: Vec<Issued>,
+        cash: Option<Issued>,
+    },
+    /// An accepted, unexplained quantity difference (`adjustment/1`, §9.8): more is an intake of
+    /// unknown basis, less leaves tracking. `reason` is for people.
+    Adjustment {
+        account: AccountId,
+        asset: AssetId,
+        delta: Delta,
+        reason: String,
+    },
     /// Withdraws `fact` from the books: it counts as if it had never been recorded, unless this
     /// retraction is itself withdrawn (`retract/1`, §3.4). `reason` is for people; the engine
     /// doesn't read it.
@@ -460,6 +509,9 @@ impl Fact {
             Body::Fee { .. } => "fee/1",
             Body::Expense { .. } => "expense/1",
             Body::Slash { .. } => "slash/1",
+            Body::Rebase { .. } => "rebase/1",
+            Body::Reorganization { .. } => "reorganization/1",
+            Body::Adjustment { .. } => "adjustment/1",
         }
     }
 }

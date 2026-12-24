@@ -1,0 +1,221 @@
+{
+  "description": "A merger with cash and no basis fractions: the new shares have unknown cost, and the cash, valued by a price observed for the reorganization, is realized with an unknown basis.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "assets": [
+    {
+      "id": "USD",
+      "scale": 2
+    },
+    {
+      "id": "ABC",
+      "scale": 0
+    },
+    {
+      "id": "DEF",
+      "scale": 0
+    },
+    {
+      "id": "EUR",
+      "scale": 2
+    }
+  ],
+  "facts": [
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "400.00"
+      },
+      "get": {
+        "asset": "ABC",
+        "qty": "4"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "reorganization/1",
+      "id": "m1",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "issuer",
+      "from": "ABC",
+      "outputs": [
+        {
+          "asset": "DEF",
+          "ratio": "1.5"
+        }
+      ],
+      "cash": {
+        "asset": "EUR",
+        "ratio": "10.00"
+      }
+    },
+    {
+      "schema_version": "price_observation/1",
+      "id": "o1",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "oracle",
+      "asset": "EUR",
+      "quote": "USD",
+      "price": "1.1",
+      "observer": "oracle",
+      "for_event": "m1"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-06T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "DEF",
+        "qty": "6"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "900.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "400.00",
+        "proceeds": "400.00",
+        "basis": "400.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "400.00",
+            "cost": "400.00"
+          }
+        ]
+      },
+      {
+        "event": "m1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "ABC"
+        },
+        "currency": "USD",
+        "qty": "4",
+        "proceeds": "44.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "4"
+          }
+        ],
+        "flags": [
+          "incomplete"
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "DEF"
+        },
+        "currency": "USD",
+        "qty": "6",
+        "proceeds": "900.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1",
+              "event": "m1"
+            },
+            "qty": "6"
+          }
+        ],
+        "flags": [
+          "incomplete"
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "m1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "EUR"
+        },
+        "currency": "USD",
+        "qty": "40.00",
+        "cost": "44.00",
+        "acquired_at": "2026-01-05T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "600.00",
+        "cost": "600.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "900.00",
+        "cost": "900.00",
+        "acquired_at": "2026-01-06T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "unknown_basis",
+        "severity": "error",
+        "at": "m1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "DEF"
+        },
+        "qty": "6"
+      }
+    ]
+  }
+}

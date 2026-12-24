@@ -227,6 +227,9 @@ pub enum DiagnosticKind {
     HeldForReview,
     /// A dismissed fact (§13), folded at the end of the closed periods instead of at its time.
     CarriedForward,
+    /// A reorganization's output fell between whole base units and was rounded down (§9.7):
+    /// the cash in lieu is recorded on its own.
+    FractionalOutput,
 }
 
 impl DiagnosticKind {
@@ -254,6 +257,7 @@ impl DiagnosticKind {
             Self::InvalidClose => "invalid_close",
             Self::HeldForReview => "held_for_review",
             Self::CarriedForward => "carried_forward",
+            Self::FractionalOutput => "fractional_output",
         }
     }
 
