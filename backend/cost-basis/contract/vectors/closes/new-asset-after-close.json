@@ -1,0 +1,193 @@
+{
+  "description": "An asset first used after a closed period's end changes nothing closed, so its asset_info, recorded after the close, isn't held; and it holds for the whole history, even for facts before its own occurred_at.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "facts": [
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-USD",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "USD",
+      "scale": "2"
+    },
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-XYZ",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "XYZ",
+      "scale": "0"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-01-01T00:00:00.000000Z",
+      "end": "2026-02-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "period_close/1",
+      "id": "c1",
+      "occurred_at": "2026-02-02T00:00:00.000000Z",
+      "source": "user",
+      "period": "p1"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XYZ",
+        "qty": "10"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-02-11T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "50.00"
+      },
+      "get": {
+        "asset": "ABC",
+        "qty": "5"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-ABC",
+      "occurred_at": "2026-03-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "ABC",
+      "scale": "0"
+    }
+  ],
+  "recorded_at": {
+    "asset-USD": "2026-01-01T00:00:00.000000Z",
+    "asset-XYZ": "2026-01-01T00:00:00.000000Z",
+    "p1": "2026-01-01T00:00:00.000000Z",
+    "c1": "2026-02-02T00:00:00.000000Z",
+    "f0": "2026-01-01T00:00:00.000000Z",
+    "f1": "2026-01-02T00:00:00.000000Z",
+    "f3": "2026-02-11T00:00:00.000000Z",
+    "asset-ABC": "2026-03-01T00:00:00.000000Z"
+  },
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "50.00",
+        "proceeds": "50.00",
+        "basis": "50.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "50.00",
+            "cost": "50.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "ABC"
+        },
+        "currency": "USD",
+        "qty": "5",
+        "cost": "50.00",
+        "acquired_at": "2026-02-11T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "850.00",
+        "cost": "850.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XYZ"
+        },
+        "currency": "USD",
+        "qty": "10",
+        "cost": "100.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": []
+  }
+}

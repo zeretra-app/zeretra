@@ -8,7 +8,7 @@
 //! its time, with its own date kept. A dismissed reference (a link, selection, declaration,
 //! observation, election or retraction) has nothing to carry and is left out.
 
-use crate::fact::{Body, Fact, FactId, PeriodKind, Timestamp};
+use crate::fact::{AssetId, Body, Fact, FactId, PeriodKind, Timestamp};
 use crate::model::{Diagnostic, DiagnosticKind, Severity};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,6 +29,9 @@ pub(crate) struct Review<'a> {
     pub status: BTreeMap<&'a FactId, Status>,
     /// Diagnostics about closes, raised when they're reached in the fold.
     pub problems: BTreeMap<FactId, Diagnostic>,
+    /// Every use of an asset by a counting fact that isn't held, with its time: the fold of the
+    /// fact (§13). The book's reporting currency is used by every fact that names an asset.
+    pub uses: Vec<(&'a AssetId, Timestamp)>,
 }
 
 impl Review<'_> {
@@ -63,6 +66,14 @@ struct Close<'a> {
 
 struct Reviewer<'a, 'f> {
     facts: &'f BTreeMap<&'a FactId, &'a Fact>,
+    /// asset → the counting facts naming it (an asset's own info aside).
+    users: BTreeMap<&'a AssetId, Vec<&'a FactId>>,
+    /// Every counting fact naming an asset: the book's reporting currency is used by all of them.
+    any: Vec<&'a FactId>,
+    currency: &'a AssetId,
+    /// Each asset's first use before a checkpoint's cut: a resume doesn't receive those facts.
+    prior: &'f BTreeMap<AssetId, Timestamp>,
+    first: BTreeMap<&'a AssetId, Option<Timestamp>>,
     recorded: &'a BTreeMap<FactId, Timestamp>,
     closes: Vec<Close<'a>>,
     /// fact → when the earliest counting dismissal of it was recorded.
@@ -87,12 +98,17 @@ impl<'a> Reviewer<'a, '_> {
         };
         let named: Vec<&'a FactId> = match &fact.body {
             // A snapshot observes; it changes no money (§12).
+            // An account's info changes no money while every kind folds alike (§6).
             Body::PeriodDefinition { .. }
             | Body::PeriodClose { .. }
             | Body::Dismiss { .. }
-            | Body::BalanceSnapshot { .. } => {
+            | Body::BalanceSnapshot { .. }
+            | Body::AccountInfo { .. } => {
                 return None;
             }
+            // An asset's scale holds for the whole history: it changes the books from the
+            // asset's first use (§5).
+            Body::AssetInfo { asset, .. } => return self.first_use(asset),
             Body::Retract { fact: target, .. } => {
                 return match self.facts.get(target) {
                     Some(t) => self.touched(&t.id),
@@ -140,19 +156,33 @@ impl<'a> Reviewer<'a, '_> {
         }
     }
 
-    /// A fact's own time in the fold: an election's is its period's start.
-    fn effective(&self, id: &FactId) -> Timestamp {
-        let fact = self.facts[id];
-        let period = match &fact.body {
-            Body::MethodElection { from_period, .. }
-            | Body::ReportingCurrency { from_period, .. } => from_period,
-            Body::FilingElection { period, .. } => period,
-            _ => return fact.occurred_at.clone(),
-        };
-        match self.facts.get(period).map(|p| &p.body) {
-            Some(Body::PeriodDefinition { start, .. }) => start.clone(),
-            _ => fact.occurred_at.clone(),
+    /// When an asset is first used in the books: the earliest fold of a counting fact naming it
+    /// that isn't held (a held fact is computed as if absent), or before a checkpoint's cut. The
+    /// book's reporting currency is used by every fact that names an asset.
+    fn first_use(&mut self, asset: &'a AssetId) -> Option<Timestamp> {
+        if let Some(t) = self.first.get(asset) {
+            return t.clone();
         }
+        let users = if asset == self.currency {
+            self.any.clone()
+        } else {
+            self.users.get(asset).cloned().unwrap_or_default()
+        };
+        let mut first = self.prior.get(asset).cloned();
+        for user in users {
+            let status = self.status(user);
+            if let Some(at) = use_time(self.facts, user, &status)
+                && first.as_ref().is_none_or(|f| &at < f)
+            {
+                first = Some(at);
+            }
+        }
+        self.first.insert(asset, first.clone());
+        first
+    }
+
+    fn effective(&self, id: &FactId) -> Timestamp {
+        effective(self.facts, id)
     }
 
     /// What withdrawing a fact changes, from when. A period: from its start (its elections lapse).
@@ -216,12 +246,41 @@ impl<'a> Reviewer<'a, '_> {
     }
 }
 
+/// A fact's own time in the fold: an election's is its period's start.
+fn effective(facts: &BTreeMap<&FactId, &Fact>, id: &FactId) -> Timestamp {
+    let fact = facts[id];
+    let period = match &fact.body {
+        Body::MethodElection { from_period, .. } | Body::ReportingCurrency { from_period, .. } => {
+            from_period
+        }
+        Body::FilingElection { period, .. } => period,
+        _ => return fact.occurred_at.clone(),
+    };
+    match facts.get(period).map(|p| &p.body) {
+        Some(Body::PeriodDefinition { start, .. }) => start.clone(),
+        _ => fact.occurred_at.clone(),
+    }
+}
+
+/// When a fact uses the assets it names: where it's folded, unless it's computed as if absent.
+fn use_time(facts: &BTreeMap<&FactId, &Fact>, id: &FactId, status: &Status) -> Option<Timestamp> {
+    match status {
+        Status::OnTime => Some(effective(facts, id)),
+        Status::Carried(at) => Some(at.clone()),
+        Status::Held | Status::LeftOut => None,
+    }
+}
+
 /// Reviews every fact against the counting closes. `counts` is each fact's standing under the
 /// retractions; closes, dismissals and periods are never held, so it doesn't depend on this.
+/// `currency` is the book's reporting currency, and `prior` each asset's first use before a
+/// checkpoint's cut.
 pub(crate) fn review<'a>(
     facts: &BTreeMap<&'a FactId, &'a Fact>,
     counts: impl Fn(&FactId) -> bool,
     recorded: &'a BTreeMap<FactId, Timestamp>,
+    currency: &'a AssetId,
+    prior: &BTreeMap<AssetId, Timestamp>,
 ) -> Review<'a> {
     let mut result = Review::default();
     let mut closes = Vec::new();
@@ -263,11 +322,43 @@ pub(crate) fn review<'a>(
             _ => {}
         }
     }
+    let mut users: BTreeMap<&AssetId, Vec<&FactId>> = BTreeMap::new();
+    let mut any = Vec::new();
+    for &fact in facts.values().filter(|f| counts(&f.id)) {
+        if matches!(fact.body, Body::AssetInfo { .. }) {
+            continue;
+        }
+        let named = fact.assets();
+        if !named.is_empty() {
+            any.push(&fact.id);
+        }
+        for asset in named {
+            users.entry(asset).or_default().push(&fact.id);
+        }
+    }
+    // Every use, once each fact's standing is known.
+    let uses = |status: &dyn Fn(&FactId) -> Status| {
+        let mut out = Vec::new();
+        for &id in &any {
+            if let Some(at) = use_time(facts, id, &status(id)) {
+                for asset in facts[id].assets().into_iter().chain([currency]) {
+                    out.push((asset, at.clone()));
+                }
+            }
+        }
+        out
+    };
     if closes.is_empty() {
+        result.uses = uses(&|_| Status::OnTime);
         return result;
     }
     let mut reviewer = Reviewer {
         facts,
+        users,
+        any: any.clone(),
+        currency,
+        prior,
+        first: BTreeMap::new(),
         recorded,
         closes,
         dismissed,
@@ -277,6 +368,7 @@ pub(crate) fn review<'a>(
     for &id in facts.keys() {
         reviewer.status(id);
     }
+    result.uses = uses(&|id| reviewer.status.get(id).cloned().unwrap_or(Status::OnTime));
     result.status = reviewer
         .status
         .into_iter()

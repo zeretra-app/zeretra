@@ -5,17 +5,23 @@
     "reporting_currency": "EUR",
     "regime": "neutral"
   },
-  "assets": [
+  "facts": [
     {
-      "id": "EUR",
-      "scale": 2
+      "schema_version": "asset_info/1",
+      "id": "asset-EUR",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "EUR",
+      "scale": "2"
     },
     {
-      "id": "USD",
-      "scale": 2
-    }
-  ],
-  "facts": [
+      "schema_version": "asset_info/1",
+      "id": "asset-USD",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "USD",
+      "scale": "2"
+    },
     {
       "schema_version": "period_definition/1",
       "id": "p1",
@@ -122,6 +128,8 @@
     }
   ],
   "recorded_at": {
+    "asset-EUR": "2026-01-01T00:00:00.000000Z",
+    "asset-USD": "2026-01-01T00:00:00.000000Z",
     "p1": "2026-01-01T00:00:00.000000Z",
     "p2": "2026-01-01T00:00:00.000000Z",
     "f0": "2026-01-02T00:00:00.000000Z",

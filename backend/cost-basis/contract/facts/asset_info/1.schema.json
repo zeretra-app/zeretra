@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:asset_info:1",
+  "title": "asset_info/1",
+  "description": "What the engine knows of an asset (docs/cost-basis-model.md §5): its scale, and attributes only regimes read. One per asset, for the whole history: its occurred_at is when it was written, and a correction is a retraction and a new one. Every asset a fact names, and the book's reporting currency, needs exactly one.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "asset_info/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "asset": {
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "scale": {
+      "description": "The decimals of the asset's base unit, from 0 to 99, as a decimal integer string: a quantity with more significant decimals is refused.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]?)$"
+    },
+    "attributes": {
+      "description": "Facts about the asset that only regimes read (an asset class, a jurisdiction's category), by snake_case name. The engine never reads them. Left out when there are none.",
+      "type": "object",
+      "patternProperties": {
+        "^[a-z][a-z0-9_]{0,63}$": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "asset",
+    "scale"
+  ],
+  "additionalProperties": false
+}

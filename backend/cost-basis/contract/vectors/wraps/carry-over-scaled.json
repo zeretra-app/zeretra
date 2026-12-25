@@ -5,21 +5,31 @@
     "reporting_currency": "USD",
     "regime": "neutral"
   },
-  "assets": [
-    {
-      "id": "USD",
-      "scale": 2
-    },
-    {
-      "id": "ETH",
-      "scale": 8
-    },
-    {
-      "id": "WSTX",
-      "scale": 8
-    }
-  ],
   "facts": [
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-USD",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "USD",
+      "scale": "2"
+    },
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-ETH",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "ETH",
+      "scale": "8"
+    },
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-WSTX",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "WSTX",
+      "scale": "8"
+    },
     {
       "schema_version": "transfer_in/1",
       "id": "f0",

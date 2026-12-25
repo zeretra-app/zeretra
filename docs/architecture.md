@@ -316,7 +316,7 @@ A service that chooses storage other than the Postgres reference brings **equiva
 
 ### 10.3 Shared global data
 
-Some data is global by nature and therefore **holds no personal data**: asset metadata and aliases, prices from the oracle, regime definitions and engine artifacts, exchange metadata. It lives in clearly separate tables or namespaces without tenant IDs, and a check ensures a global table never references a tenant or user.
+Some data is global by nature and therefore **holds no personal data**: asset metadata and aliases, prices from the oracle, regime definitions and engine artifacts, exchange metadata. It lives in clearly separate tables or namespaces without tenant IDs, and a check ensures a global table never references a tenant or user. Asset metadata reaches the engine as `AssetInfo` facts in each bundle, global ones included (`cost-basis-model.md` §5): one per asset, so a tenant can't override a global asset's scale with its own.
 
 ### 10.4 Actors
 

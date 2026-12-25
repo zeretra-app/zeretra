@@ -500,14 +500,46 @@ fn facts(ops: &[Op]) -> Vec<Fact> {
     out
 }
 
-fn request(method: Method, facts: Vec<Fact>) -> ComputeRequest {
+/// Every asset's info (§5): USD at 2 decimals, XYZ and ABC in whole units.
+fn infos() -> Vec<Fact> {
+    [(usd(), 2), (xyz(), 0), (abc(), 0)]
+        .into_iter()
+        .map(|(asset, scale)| Fact {
+            id: id(format!("asset-{asset}")),
+            occurred_at: at(0),
+            source: "test".into(),
+            source_sequence: None,
+            body: Body::AssetInfo {
+                asset,
+                scale,
+                attributes: BTreeMap::new(),
+            },
+        })
+        .collect()
+}
+
+/// `recorded`, with every asset's info recorded first, when anything is.
+fn with_infos(mut recorded: BTreeMap<FactId, Timestamp>) -> BTreeMap<FactId, Timestamp> {
+    if !recorded.is_empty() {
+        recorded.extend(infos().into_iter().map(|f| (f.id, at(0))));
+    }
+    recorded
+}
+
+/// A request for `facts`, with every asset's info added unless they give one.
+fn request(method: Method, mut facts: Vec<Fact>) -> ComputeRequest {
+    if !facts
+        .iter()
+        .any(|f| matches!(f.body, Body::AssetInfo { .. }))
+    {
+        facts.extend(infos());
+    }
     ComputeRequest {
         book: Book {
             method,
             reporting_currency: usd(),
             regime: "neutral".into(),
         },
-        assets: BTreeMap::from([(usd(), 2), (xyz(), 0), (abc(), 0)]),
         facts,
         as_of: None,
         checkpoint: None,
@@ -861,7 +893,7 @@ fn run_with(
     as_of: Option<Timestamp>,
 ) -> ComputeResult {
     let mut req = request(method, facts);
-    req.recorded_at = recorded.clone();
+    req.recorded_at = with_infos(recorded.clone());
     req.as_of = as_of;
     compute(&req).expect("generated input is valid")
 }
@@ -1317,7 +1349,7 @@ fn in_pieces_with(
         let mut req = request(method, given);
         req.as_of = as_of;
         req.checkpoint = checkpoint.take();
-        req.recorded_at = recorded.clone();
+        req.recorded_at = with_infos(recorded.clone());
         let piece = compute(&req).expect("resumable");
         realizations.extend(piece.realizations.iter().cloned());
         income.extend(piece.income.iter().cloned());
@@ -1336,6 +1368,7 @@ fn in_pieces_with(
         reconciliation,
         diagnostics,
         filing: last.filing,
+        scales: last.scales,
         checkpoint: last.checkpoint,
     }
 }
@@ -1731,6 +1764,8 @@ fn snapshots(ops: usize) -> impl Strategy<Value = Vec<Fact>> {
 fn without_snapshots(mut r: ComputeResult) -> ComputeResult {
     r.reconciliation.clear();
     r.checkpoint.cut = None;
+    r.checkpoint.assets.clear(); // a snapshot uses its asset: a scale correction re-renders it
+
     r.diagnostics.retain(|d| !d.at.as_str().starts_with("bs"));
     r
 }
@@ -3354,7 +3389,7 @@ fn closes_that_cant_be_judged_are_refused() {
     };
     let refused = |facts: Vec<Fact>, recorded: BTreeMap<FactId, Timestamp>| {
         let mut req = request(Method::Fifo, facts);
-        req.recorded_at = recorded;
+        req.recorded_at = with_infos(recorded);
         compute(&req).unwrap_err()
     };
     let custom = vec![period("p", PeriodKind::Custom), close("c", "p")];
@@ -3387,7 +3422,7 @@ fn closes_that_cant_be_judged_are_refused() {
     );
     let unrecorded = vec![period("p", PeriodKind::Fiscal), close("c", "p")];
     let errors = refused(unrecorded, BTreeMap::new());
-    assert_eq!(errors.len(), 2);
+    assert_eq!(errors.len(), 2 + infos().len());
     assert!(
         errors
             .iter()
@@ -3397,7 +3432,7 @@ fn closes_that_cant_be_judged_are_refused() {
     let mut facts = vec![period("p", PeriodKind::Fiscal), close("c", "p")];
     facts.push(retract("r", &id("p".into()), at(400)));
     let mut req = request(Method::Fifo, facts.clone());
-    req.recorded_at = all_recorded(&facts);
+    req.recorded_at = with_infos(all_recorded(&facts));
     let result = compute(&req).expect("an inert close is valid");
     assert_eq!(
         result
@@ -3585,4 +3620,286 @@ fn reorganizations_that_cant_divide_are_refused() {
             "cash must be another asset than the one reorganized".into()
         ])
     );
+}
+
+/// Every asset's info, with `target` at `scale` under the ID `named`.
+fn infos_with(target: &AssetId, scale: u32, named: &str) -> Vec<Fact> {
+    let mut out = infos();
+    for f in &mut out {
+        if let Body::AssetInfo {
+            asset, scale: s, ..
+        } = &mut f.body
+            && asset == target
+        {
+            *s = scale;
+            f.id = id(named.into());
+        }
+    }
+    out
+}
+
+fn infos_with_xyz(scale: u32, named: &str) -> Vec<Fact> {
+    infos_with(&xyz(), scale, named)
+}
+
+/// An account's info: its kind and group.
+fn account_info(i: usize, kind: zeretra_cost_basis_core::AccountKind, group: Option<&str>) -> Fact {
+    Fact {
+        id: id(format!("account-{i}")),
+        occurred_at: at(0),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::AccountInfo {
+            account: account(i),
+            kind,
+            group: group.map(|g| zeretra_cost_basis_core::GroupId::new(g).unwrap()),
+        },
+    }
+}
+
+/// A correction of `asset`'s scale: two more decimals (XYZ to 2, USD to 4). `rx` retracts its
+/// info, and `asset-<asset>-2` is the new one, both written at second 2000.
+fn scale_correction(asset: &AssetId) -> Vec<Fact> {
+    let named = format!("asset-{asset}-2");
+    let scale = if *asset == usd() { 4 } else { 2 };
+    let mut new = infos_with(asset, scale, &named)
+        .into_iter()
+        .find(|f| f.id.as_str() == named)
+        .expect("the asset's info");
+    new.occurred_at = at(2000);
+    vec![retract("rx", &id(format!("asset-{asset}")), at(2000)), new]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// An info holds for the whole history (§5, §6): whenever it was written, even after every
+    /// fact or after `as_of`, the result is the same; and an account's kind and group change no
+    /// number, since every kind folds as spot.
+    #[test]
+    fn infos_hold_for_the_whole_history(
+        ops in history(None, true, true),
+        method in method(),
+        written in 0usize..2000,
+        kinds in prop::collection::vec((0usize..3, prop::option::of(0usize..2)), 2),
+        as_of in prop::option::of(0usize..420),
+    ) {
+        use zeretra_cost_basis_core::AccountKind;
+        let mut moved = facts(&ops);
+        for mut info in infos() {
+            info.occurred_at = at(written);
+            moved.push(info);
+        }
+        for (i, (kind, group)) in kinds.into_iter().enumerate() {
+            let kind = [AccountKind::Spot, AccountKind::Margin, AccountKind::Futures][kind];
+            let group = group.map(|g| format!("group-{g}"));
+            moved.push(account_info(i, kind, group.as_deref()));
+        }
+        let as_of = as_of.map(at);
+        prop_assert_eq!(
+            run_with(method, moved, &BTreeMap::new(), as_of.clone()),
+            run_with(method, facts(&ops), &BTreeMap::new(), as_of)
+        );
+    }
+
+    /// A scale correction recorded after a close is late when the asset was used before the
+    /// closed period's end (§13): the new info and the retraction of the old one are both held,
+    /// and the old scale stays. Otherwise the correction applies, to the whole history.
+    #[test]
+    fn a_late_scale_correction_is_held(
+        ops in history(None, true, true),
+        method in method(),
+        end in 1usize..420,
+        late in prop::collection::vec(any::<bool>(), 120),
+        written_late in any::<bool>(),
+        of_usd in any::<bool>(),
+    ) {
+        let target = if of_usd { usd() } else { xyz() };
+        let base = facts(&ops);
+        let c = closed(&base, end, &late, &[], false);
+        let mut all = c.facts.clone();
+        all.extend(infos());
+        all.extend(scale_correction(&target));
+        let mut recorded = c.recorded.clone();
+        for f in scale_correction(&target) {
+            recorded.insert(f.id, at(if written_late { 2000 } else { 500 }));
+        }
+        // An account's info changes no number, so it's never held, whenever it's recorded.
+        let margin = account_info(0, zeretra_cost_basis_core::AccountKind::Margin, Some("g"));
+        recorded.insert(margin.id.clone(), at(2000));
+        all.push(margin);
+        let got = run_with(method, all, &recorded, None);
+        // The reporting currency is used by every fact that names an asset.
+        let used = base.iter().any(|f| {
+            !c.late.contains(&f.id)
+                && f.occurred_at < at(end)
+                && (if of_usd { !f.assets().is_empty() } else { f.assets().contains(&&xyz()) })
+        });
+        if written_late && used {
+            let mut kept: Vec<Fact> =
+                base.into_iter().filter(|f| !c.late.contains(&f.id)).collect();
+            kept.push(c.period);
+            let want = run(method, kept);
+            prop_assert_eq!(got.realizations, want.realizations);
+            prop_assert_eq!(got.income, want.income);
+            prop_assert_eq!(got.expenses, want.expenses);
+            prop_assert_eq!(got.open, want.open);
+            prop_assert_eq!(got.scales, want.scales);
+            let (held, rest): (Vec<_>, Vec<_>) = got
+                .diagnostics
+                .into_iter()
+                .partition(|d| d.kind == DiagnosticKind::HeldForReview);
+            prop_assert_eq!(rest, want.diagnostics);
+            let held: BTreeSet<FactId> = held.into_iter().map(|d| d.at).collect();
+            let mut expected = c.late.clone();
+            expected.extend(scale_correction(&target).into_iter().map(|f| f.id));
+            prop_assert_eq!(held, expected);
+        } else {
+            let mut corrected = c.facts.clone();
+            let named = format!("asset-{target}");
+            let scale = if of_usd { 4 } else { 2 };
+            corrected.extend(infos_with(&target, scale, &named));
+            let want = run_with(method, corrected, &c.recorded, None);
+            prop_assert_eq!(got.scales.get(&target), Some(&scale));
+            prop_assert_eq!(got, want);
+        }
+    }
+
+    /// Resuming equals computing from zero with a scale correction, held or not, cut anywhere:
+    /// the checkpoint carries each asset's first use, so a resume judges the correction alike.
+    #[test]
+    fn resume_equals_full_with_a_scale_correction(
+        ops in history(None, true, true),
+        method in method(),
+        end in 1usize..420,
+        late in prop::collection::vec(any::<bool>(), 120),
+        dismissed in prop::collection::vec(any::<bool>(), 120),
+        written_late in any::<bool>(),
+        dismiss_it in any::<bool>(),
+        of_usd in any::<bool>(),
+        cut_picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let target = if of_usd { usd() } else { xyz() };
+        let base = facts(&ops);
+        let c = closed(&base, end, &late, &dismissed, false);
+        let mut all = c.facts.clone();
+        all.extend(infos());
+        all.extend(scale_correction(&target));
+        let mut recorded = c.recorded.clone();
+        for f in scale_correction(&target) {
+            recorded.insert(f.id, at(if written_late { 2000 } else { 500 }));
+        }
+        if dismiss_it {
+            // Dismissing both keeps the old scale for good.
+            for (n, f) in scale_correction(&target).into_iter().enumerate() {
+                let d = Fact {
+                    id: id(format!("dx{n}")),
+                    occurred_at: at(0),
+                    source: "test".into(),
+                    source_sequence: None,
+                    body: Body::Dismiss { fact: f.id, reason: "test".into() },
+                };
+                recorded.insert(d.id.clone(), at(3000));
+                all.push(d);
+            }
+        }
+        let full = run_with(method, all.clone(), &recorded, None);
+        let pieces = in_pieces_with(method, &all, &recorded, &cuts(&ops, &cut_picks), minimal);
+        prop_assert_eq!(pieces, full);
+    }
+}
+
+/// Every asset needs exactly one info, the reporting currency included, and every account at
+/// most one (§5, §6); a checkpoint resumes only at the scales it was computed with.
+#[test]
+fn infos_are_checked() {
+    use zeretra_cost_basis_core::AccountKind;
+    let messages = |facts: Vec<Fact>| -> Vec<String> {
+        compute(&request(Method::Fifo, facts))
+            .unwrap_err()
+            .into_iter()
+            .map(|e| e.message)
+            .collect()
+    };
+    let buy = Fact {
+        id: id("f1".into()),
+        occurred_at: at(10),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::Exchange(Exchange {
+            account: account(0),
+            give: Amount {
+                asset: usd(),
+                qty: cents(100),
+            },
+            get: Amount {
+                asset: xyz(),
+                qty: whole(1),
+            },
+            fee: None,
+            valuation: None,
+            kind: ExchangeKind::Trade,
+        }),
+    };
+    let mut twice = infos();
+    twice.extend(
+        infos_with_xyz(0, "asset-XYZ-again")
+            .into_iter()
+            .filter(|f| f.id.as_str() == "asset-XYZ-again"),
+    );
+    twice.push(buy.clone());
+    assert_eq!(messages(twice), ["XYZ has two asset infos"]);
+    let without_usd: Vec<Fact> = infos()
+        .into_iter()
+        .filter(|f| f.id.as_str() != "asset-USD")
+        .collect();
+    assert_eq!(
+        messages(without_usd.clone()),
+        ["the reporting currency has no asset info"]
+    );
+    let mut unknown = without_usd;
+    unknown.push(buy.clone());
+    assert_eq!(
+        messages(unknown),
+        [
+            "the reporting currency has no asset info",
+            "unknown asset USD"
+        ]
+    );
+    let accounts = vec![
+        buy.clone(),
+        account_info(0, AccountKind::Spot, None),
+        Fact {
+            id: id("account-0-again".into()),
+            ..account_info(0, AccountKind::Margin, Some("g"))
+        },
+    ];
+    assert_eq!(messages(accounts), ["acct-0 has two account infos"]);
+    // A withdrawn info doesn't count: retracting and replacing it is the correction.
+    let mut corrected = vec![buy.clone()];
+    corrected.extend(infos());
+    corrected.extend(scale_correction(&xyz()));
+    let result = compute(&request(Method::Fifo, corrected.clone())).expect("a correction");
+    assert_eq!(result.scales[&xyz()], 2);
+    // A checkpoint computed at XYZ's old scale can't resume at the new one: recompute from zero.
+    let mut first = vec![buy];
+    first.extend(infos());
+    // A checkpoint lists only what was used by its cut: nothing before the buy at second 10.
+    let mut early = first.clone();
+    early.push(second("p", at(0), at(1))); // folded at second 0: the cut
+    let mut early = request(Method::Fifo, early);
+    early.as_of = Some(at(5));
+    let early = compute(&early).expect("valid").checkpoint;
+    assert_eq!(early.cut, Some(at(0)));
+    assert!(early.assets.is_empty());
+    let prefix = compute(&request(Method::Fifo, first)).expect("valid");
+    let mut resumed = request(Method::Fifo, corrected);
+    resumed.checkpoint = Some(prefix.checkpoint);
+    let refused: Vec<String> = compute(&resumed)
+        .unwrap_err()
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
+    assert_eq!(refused, ["the checkpoint holds XYZ at another scale"]);
 }

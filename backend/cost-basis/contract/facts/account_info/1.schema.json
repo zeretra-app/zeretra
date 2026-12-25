@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:account_info:1",
+  "title": "account_info/1",
+  "description": "What an account is (docs/cost-basis-model.md §6): its kind, and the group it belongs to. One per account, for the whole history: its occurred_at is when it was written, and a correction is a retraction and a new one. An account without one is a spot account in no group. This engine folds every kind alike, as spot: shorts and liabilities arrive with margin.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "account_info/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "account": {
+      "$ref": "urn:zeretra:facts:common#/$defs/account"
+    },
+    "kind": {
+      "description": "What the account allows: going negative in a spot account is never a short.",
+      "enum": [
+        "spot",
+        "margin",
+        "futures"
+      ]
+    },
+    "group": {
+      "description": "An opaque ID tying related accounts together (a unified exchange account split into virtual per-kind accounts), for reconciliation and display.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "account",
+    "kind"
+  ],
+  "additionalProperties": false
+}

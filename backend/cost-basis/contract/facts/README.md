@@ -34,5 +34,6 @@ encoder, whose conformance vectors are ledger's (`ledger/contract/encoding/`).
 `lot_select/1`, `period_definition/1`, `method_election/1`, `retract/1`, `opening_balance/1`,
 `basis_declaration/1`, `price_observation/1`, `income/1`, `fee/1`, `expense/1`, `slash/1`,
 `period_close/1`, `dismiss/1`, `reporting_currency/1`, `filing_election/1`, `rebase/1`,
-`reorganization/1`, `adjustment/1` and `balance_snapshot/1` (release `0.1.0`: the engine reads them from `0.1.0`, writers
-emit them from `0.2.0`). The rest of the spec's facts follow as vectors need them.
+`reorganization/1`, `adjustment/1`, `balance_snapshot/1`, `asset_info/1` and `account_info/1` (release `0.1.0`:
+the engine reads them from `0.1.0`, writers emit them from `0.2.0`). The rest of the spec's facts follow as vectors
+need them.

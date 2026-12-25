@@ -45,6 +45,10 @@ opaque_id!(
     /// An opaque account or wallet ID (D6).
     AccountId
 );
+opaque_id!(
+    /// An opaque account group ID (§6): accounts tied together for reconciliation and display.
+    GroupId
+);
 
 /// A c1 timestamp: RFC 3339, UTC, `Z`, exactly six fractional digits (§3.1). Fixed width, so
 /// ordering the strings orders the instants.
@@ -318,6 +322,34 @@ impl ExpenseKind {
     }
 }
 
+/// What an account is (§6): the kind decides what's allowed. In this engine every kind folds
+/// alike, as a spot account does; shorts and liabilities arrive with margin (§18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountKind {
+    Spot,
+    Margin,
+    Futures,
+}
+
+impl AccountKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Spot => "spot",
+            Self::Margin => "margin",
+            Self::Futures => "futures",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "spot" => Self::Spot,
+            "margin" => Self::Margin,
+            "futures" => Self::Futures,
+            _ => return None,
+        })
+    }
+}
+
 /// What a fact says happened. One variant per fact kind the engine reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
@@ -394,6 +426,21 @@ pub enum Body {
         asset: AssetId,
         qty: Decimal,
         negative: bool,
+    },
+    /// What the engine knows of `asset` (`asset_info/1`, §5): its `scale`, the decimals of its
+    /// base unit, and `attributes` read only by regimes. One per asset, for the whole history:
+    /// its `occurred_at` is when it was written, and a correction is a retraction and a new one.
+    AssetInfo {
+        asset: AssetId,
+        scale: u32,
+        attributes: std::collections::BTreeMap<String, String>,
+    },
+    /// What `account` is (`account_info/1`, §6): its kind, and the group it belongs to. One per
+    /// account, for the whole history; an account without one is a spot account in no group.
+    AccountInfo {
+        account: AccountId,
+        kind: AccountKind,
+        group: Option<GroupId>,
     },
     /// Withdraws `fact` from the books: it counts as if it had never been recorded, unless this
     /// retraction is itself withdrawn (`retract/1`, §3.4). `reason` is for people; the engine
@@ -522,6 +569,60 @@ impl Fact {
             Body::Reorganization { .. } => "reorganization/1",
             Body::Adjustment { .. } => "adjustment/1",
             Body::BalanceSnapshot { .. } => "balance_snapshot/1",
+            Body::AssetInfo { .. } => "asset_info/1",
+            Body::AccountInfo { .. } => "account_info/1",
+        }
+    }
+
+    /// Every asset the fact names, so needs a scale for (§5). An asset's own info names it too.
+    pub fn assets(&self) -> Vec<&AssetId> {
+        match &self.body {
+            Body::Exchange(x) => {
+                let mut out = vec![&x.give.asset, &x.get.asset];
+                out.extend(x.fee.iter().chain(&x.valuation).map(|a| &a.asset));
+                out
+            }
+            Body::TransferIn(t) | Body::TransferOut(t) => vec![&t.asset],
+            Body::LotSelect { selections, .. } => selections.iter().map(|s| &s.asset).collect(),
+            Body::MethodElection { asset, .. } => asset.iter().collect(),
+            Body::ReportingCurrency { currency, .. } => vec![currency],
+            Body::Rebase { asset, .. }
+            | Body::Adjustment { asset, .. }
+            | Body::BalanceSnapshot { asset, .. }
+            | Body::Fee { asset, .. }
+            | Body::Expense { asset, .. }
+            | Body::Slash { asset, .. }
+            | Body::AssetInfo { asset, .. } => vec![asset],
+            Body::Reorganization {
+                from,
+                outputs,
+                cash,
+            } => {
+                let mut out = vec![from];
+                out.extend(outputs.iter().chain(cash).map(|o| &o.asset));
+                out
+            }
+            Body::OpeningBalance { asset, basis, .. } => {
+                let mut out = vec![asset];
+                out.extend(basis.iter().map(|b| &b.asset));
+                out
+            }
+            Body::BasisDeclaration { cost, .. } => vec![&cost.asset],
+            Body::Income {
+                asset, valuation, ..
+            } => {
+                let mut out = vec![asset];
+                out.extend(valuation.iter().map(|v| &v.asset));
+                out
+            }
+            Body::PriceObservation { asset, quote, .. } => vec![asset, quote],
+            Body::TransferLink { .. }
+            | Body::PeriodDefinition { .. }
+            | Body::FilingElection { .. }
+            | Body::Retract { .. }
+            | Body::PeriodClose { .. }
+            | Body::Dismiss { .. }
+            | Body::AccountInfo { .. } => Vec::new(),
         }
     }
 }

@@ -35,12 +35,11 @@ pub struct Book {
 #[derive(Clone, Debug)]
 pub struct ComputeRequest {
     pub book: Book,
-    /// Every asset the facts use, with its scale (decimals). `AssetInfo` facts replace this later.
-    pub assets: BTreeMap<AssetId, u32>,
-    /// In any order: the engine orders them (§4). When resuming from a checkpoint: every fact
-    /// after its cut, and every fact those name or are named by (links, selections, the other side
-    /// of a transfer). Facts at or before the cut are read only as references; sending all facts
-    /// is also correct.
+    /// In any order: the engine orders them (§4). Every asset a fact names, and the book's
+    /// reporting currency, needs exactly one `asset_info` among them (§5). When resuming from a
+    /// checkpoint: every fact after its cut, every fact those name or are named by (links,
+    /// selections, the other side of a transfer), and every asset and account info. Facts at or
+    /// before the cut are read only as references; sending all facts is also correct.
     pub facts: Vec<Fact>,
     /// Fold only facts whose effective time is at or before this.
     pub as_of: Option<Timestamp>,
@@ -314,6 +313,9 @@ pub struct ComputeResult {
     /// The fiscal periods this book is elected to file (§10.2), by period start: from every
     /// filing election folded, in this or an earlier computation.
     pub filing: Vec<FactId>,
+    /// Every asset's scale, from the `asset_info` facts that count (§5): the decimals each
+    /// quantity is written with.
+    pub scales: BTreeMap<AssetId, u32>,
     /// The state at the end, cut at the last fact folded (in this or an earlier computation), so
     /// the same facts give the same checkpoint however they were split.
     pub checkpoint: Checkpoint,

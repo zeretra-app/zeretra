@@ -5,17 +5,23 @@
     "reporting_currency": "USD",
     "regime": "neutral"
   },
-  "assets": [
+  "facts": [
     {
-      "id": "USD",
-      "scale": 2
+      "schema_version": "asset_info/1",
+      "id": "asset-USD",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "USD",
+      "scale": "2"
     },
     {
-      "id": "XYZ",
-      "scale": 0
-    }
-  ],
-  "facts": [
+      "schema_version": "asset_info/1",
+      "id": "asset-XYZ",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "XYZ",
+      "scale": "0"
+    },
     {
       "schema_version": "transfer_in/1",
       "id": "f0",

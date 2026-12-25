@@ -1,0 +1,12 @@
+{
+  "schema_version": "asset_info/1",
+  "id": "asset:aapl",
+  "occurred_at": "2026-01-01T00:00:00.000000Z",
+  "source": "manual",
+  "asset": "AAPL",
+  "scale": "0",
+  "attributes": {
+    "class": "security",
+    "country": "us"
+  }
+}

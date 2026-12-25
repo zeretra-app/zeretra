@@ -27,13 +27,13 @@ mod retract;
 mod selection;
 
 pub use checkpoint::{
-    Checkpoint, CheckpointBalance, CheckpointElection, CheckpointLot, CheckpointPool,
-    CheckpointPoolPart, CheckpointTransit, TransitPart, facts_to_resume,
+    Checkpoint, CheckpointAsset, CheckpointBalance, CheckpointElection, CheckpointLot,
+    CheckpointPool, CheckpointPoolPart, CheckpointTransit, TransitPart, facts_to_resume,
 };
 pub use fact::{
-    AccountId, Amount, AssetId, Body, Decimal, Delta, Evidence, Exchange, ExchangeKind,
-    ExpenseKind, Fact, FactId, IncomeKind, Issued, Observer, PeriodKind, Selected, Sequence,
-    Timestamp, Transfer,
+    AccountId, AccountKind, Amount, AssetId, Body, Decimal, Delta, Evidence, Exchange,
+    ExchangeKind, ExpenseKind, Fact, FactId, GroupId, IncomeKind, Issued, Observer, PeriodKind,
+    Selected, Sequence, Timestamp, Transfer,
 };
 pub use model::{
     Book, ComputeRequest, ComputeResult, Diagnostic, DiagnosticKind, Edge, Expense, Holding,
@@ -59,6 +59,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         facts,
         held,
         review,
+        scales,
     } = validate(request)?;
     let carried: BTreeMap<&FactId, &Timestamp> = review
         .status
@@ -76,7 +77,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         book_method: request.book.method,
         elections: BTreeMap::new(),
         reporting_currency: request.book.reporting_currency.clone(),
-        scales: request.assets.clone(),
+        scales: scales.clone(),
         holdings: BTreeMap::new(),
         blocked: BTreeSet::new(),
         transit: BTreeMap::new(),
@@ -100,12 +101,12 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
             .is_some_and(|c| c.elections.iter().any(|e| e.method == Method::SpecId));
     let fees = fee::fees(&facts, &carried);
     let selections = if spec_id {
-        selection::selections(&facts, &fees, &request.assets)
+        selection::selections(&facts, &fees, &scales)
     } else {
         selection::Selections::default()
     };
     let periods = period::periods(&ordered);
-    let declarations = declaration::declarations(&facts, &links, &request.assets);
+    let declarations = declaration::declarations(&facts, &links, &scales);
     let prices = price::prices(&facts);
     let conflicting = balance::conflicts(&facts);
     let ctx = planner::Ctx {
@@ -249,7 +250,23 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
             _ => None,
         })
         .collect();
-    let checkpoint = checkpoint::snapshot(&state, &request.book, cut, next_seq);
+    // Each asset's first use by the cut, for closes to judge a later `asset_info` by (§13). The
+    // review's times, not the fold's: a resume judges by the same ones.
+    let mut used: BTreeMap<AssetId, Timestamp> = request
+        .checkpoint
+        .iter()
+        .flat_map(|c| &c.assets)
+        .map(|a| (a.asset.clone(), a.first_use.clone()))
+        .collect();
+    if let Some(cut) = &cut {
+        for (asset, at) in review.uses.iter().filter(|(_, at)| at <= cut) {
+            let first = used.entry((*asset).clone()).or_insert_with(|| at.clone());
+            if at < first {
+                *first = at.clone();
+            }
+        }
+    }
+    let checkpoint = checkpoint::snapshot(&state, &request.book, cut, next_seq, &used);
     let folded = output::Folded {
         realizations,
         income,
@@ -280,6 +297,8 @@ struct Valid<'a> {
     /// The facts a close holds (§13): in the fold only to raise `held_for_review`.
     held: BTreeMap<&'a FactId, &'a Fact>,
     review: close::Review<'a>,
+    /// Each asset's scale, from the counting `asset_info` facts not held (§5).
+    scales: BTreeMap<AssetId, u32>,
 }
 
 /// Checks what the fold relies on: a known regime, unique fact IDs, retractions that resolve, and
@@ -299,23 +318,12 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
     if request.book.regime != NEUTRAL {
         error(None, format!("unknown regime {:?}", request.book.regime));
     }
-    if !request
-        .assets
-        .contains_key(&request.book.reporting_currency)
-    {
-        error(None, "the reporting currency isn't among the assets".into());
-    }
     if let Some(c) = &request.checkpoint {
         if c.engine != ENGINE_VERSION {
             error(None, format!("the checkpoint is from engine {}", c.engine));
         }
         if c.book != request.book {
             error(None, "the checkpoint is from another book".into());
-        }
-        for asset in checkpoint::assets(c) {
-            if !request.assets.contains_key(asset) {
-                error(None, format!("the checkpoint holds unknown asset {asset}"));
-            }
         }
         if let (Some(cut), Some(as_of)) = (&c.cut, &request.as_of)
             && as_of < cut
@@ -348,7 +356,19 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
             }
         }
     }
-    let review = close::review(&all, counted, &request.recorded_at);
+    let prior: BTreeMap<AssetId, Timestamp> = request
+        .checkpoint
+        .iter()
+        .flat_map(|c| &c.assets)
+        .map(|a| (a.asset.clone(), a.first_use.clone()))
+        .collect();
+    let review = close::review(
+        &all,
+        counted,
+        &request.recorded_at,
+        &request.book.reporting_currency,
+        &prior,
+    );
     let late = |id: &FactId| matches!(review.of(id), close::Status::Held | close::Status::LeftOut);
     let retractions = if all
         .values()
@@ -371,12 +391,52 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
     }
     let counts =
         |id: &FactId| !retractions.withdrawn.contains(id) && !retractions.cyclic.contains(id);
+    // One info per asset and per account, for the whole history (§5, §6). A held one is computed
+    // as if absent: the one it would replace still counts, since its retraction is held too.
+    let mut scales = BTreeMap::new();
+    let mut accounts = BTreeSet::new();
+    for fact in all.values().filter(|f| counts(&f.id) && !late(&f.id)) {
+        match &fact.body {
+            Body::AssetInfo { asset, scale, .. }
+                if scales.insert(asset.clone(), *scale).is_some() =>
+            {
+                error(Some(&fact.id), format!("{asset} has two asset infos"));
+            }
+            Body::AccountInfo { account, .. } if !accounts.insert(account) => {
+                error(Some(&fact.id), format!("{account} has two account infos"));
+            }
+            _ => {}
+        }
+    }
+    if !scales.contains_key(&request.book.reporting_currency) {
+        error(None, "the reporting currency has no asset info".into());
+    }
+    if let Some(c) = &request.checkpoint {
+        for a in &c.assets {
+            match scales.get(&a.asset) {
+                None => error(
+                    None,
+                    format!("the checkpoint holds unknown asset {}", a.asset),
+                ),
+                Some(&scale) if scale != a.scale => error(
+                    None,
+                    format!("the checkpoint holds {} at another scale", a.asset),
+                ),
+                Some(_) => {}
+            }
+        }
+        for asset in checkpoint::assets(c) {
+            if !scales.contains_key(asset) {
+                error(None, format!("the checkpoint holds unknown asset {asset}"));
+            }
+        }
+    }
     let mut closed = BTreeSet::new();
     for fact in &request.facts {
         if !counts(&fact.id) {
             continue;
         }
-        let mut check = |asset: &AssetId, qty: Option<&Decimal>| match request.assets.get(asset) {
+        let mut check = |asset: &AssetId, qty: Option<&Decimal>| match scales.get(asset) {
             None => error(Some(&fact.id), format!("unknown asset {asset}")),
             Some(&scale) => {
                 if let Some(q) = qty
@@ -478,7 +538,7 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
                     );
                 }
             }
-            Body::FilingElection { .. } => {}
+            Body::FilingElection { .. } | Body::AssetInfo { .. } | Body::AccountInfo { .. } => {}
             Body::OpeningBalance {
                 asset,
                 qty,
@@ -604,7 +664,14 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
                 held.insert(id, f);
             }
             close::Status::LeftOut => {}
-            _ if matches!(f.body, Body::Retract { .. } | Body::Dismiss { .. }) => {}
+            // Read here, not folded: an info holds for the whole history.
+            _ if matches!(
+                f.body,
+                Body::Retract { .. }
+                    | Body::Dismiss { .. }
+                    | Body::AssetInfo { .. }
+                    | Body::AccountInfo { .. }
+            ) => {}
             _ => {
                 facts.insert(id, f);
             }
@@ -614,5 +681,6 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
         facts,
         held,
         review,
+        scales,
     })
 }

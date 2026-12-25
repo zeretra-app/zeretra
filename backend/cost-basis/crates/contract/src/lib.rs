@@ -23,7 +23,7 @@ pub const RELEASE_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../..
 pub struct Case {
     pub description: String,
     pub book: Book,
-    pub assets: Vec<Asset>,
+    /// Every asset's scale is an `asset_info/1` fact among them.
     pub facts: Vec<serde_json::Value>,
     /// Each fact's `recorded_at` (record metadata, beside the fact), by fact ID. Needed only
     /// when a period is closed.
@@ -38,13 +38,6 @@ pub struct Book {
     pub method: String,
     pub reporting_currency: String,
     pub regime: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Asset {
-    pub id: String,
-    pub scale: u32,
 }
 
 #[derive(Debug, Deserialize)]

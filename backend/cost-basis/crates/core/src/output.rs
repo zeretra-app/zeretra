@@ -160,6 +160,7 @@ pub(crate) fn result(
         reconciliation,
         diagnostics,
         filing,
+        scales: state.scales.clone(),
         checkpoint,
     }
 }

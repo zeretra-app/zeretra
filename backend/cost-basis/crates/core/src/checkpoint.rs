@@ -34,6 +34,16 @@ pub struct Checkpoint {
     pub transit: Vec<CheckpointTransit>,
     /// The balance the facts state, by scope (§12): every scope not at zero.
     pub balances: Vec<CheckpointBalance>,
+    /// Every asset used by the cut, by asset: the scale its base units are in, and when it was
+    /// first used (closes judge a later `asset_info` by it, §13).
+    pub assets: Vec<CheckpointAsset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointAsset {
+    pub asset: crate::fact::AssetId,
+    pub scale: u32,
+    pub first_use: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +111,7 @@ pub(crate) fn snapshot(
     book: &Book,
     cut: Option<Timestamp>,
     next_seq: usize,
+    used: &BTreeMap<crate::fact::AssetId, Timestamp>,
 ) -> Checkpoint {
     let mut lots = Vec::new();
     let mut pools = Vec::new();
@@ -183,6 +194,14 @@ pub(crate) fn snapshot(
                 scope: scope.clone(),
                 qty: b.stated.clone(),
                 held: b.held.clone(),
+            })
+            .collect(),
+        assets: used
+            .iter()
+            .map(|(asset, first_use)| CheckpointAsset {
+                asset: asset.clone(),
+                scale: state.scales[asset],
+                first_use: first_use.clone(),
             })
             .collect(),
     }
@@ -286,8 +305,10 @@ pub(crate) fn assets(checkpoint: &Checkpoint) -> BTreeSet<&crate::fact::AssetId>
 /// The facts a resume from a checkpoint cut at `cut` needs (the input contract, §14): every fact
 /// after the cut, every period definition, election and filing election (a later fiscal period
 /// is checked against all earlier ones, an election takes effect at its period's start, not when
-/// it was written, and a result lists every period its book files), every link, selection, retraction, basis declaration, price observation or fee
-/// naming one of those, and every fact those name, closed under both. A retraction counts whenever it was written; one naming only a fact folded
+/// it was written, and a result lists every period its book files), every close and dismissal,
+/// every asset and account info (they hold for the whole history), every link, selection,
+/// retraction, basis declaration, price observation or fee naming one of those, and every fact
+/// those name, closed under both. A retraction counts whenever it was written; one naming only a fact folded
 /// before the cut has nothing left to change. The reference for what `ledger` sends; sending more
 /// is also correct.
 pub fn facts_to_resume<'a>(
@@ -324,6 +345,8 @@ pub fn facts_to_resume<'a>(
                         | Body::FilingElection { .. }
                         | Body::PeriodClose { .. }
                         | Body::Dismiss { .. }
+                        | Body::AssetInfo { .. }
+                        | Body::AccountInfo { .. }
                 )
         })
         .map(|f| &f.id)

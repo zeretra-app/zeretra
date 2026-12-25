@@ -20,10 +20,13 @@ fn every_vector_is_well_formed() {
     for file in &files {
         match load_case(file) {
             Ok(case) => {
-                let asset_ids: Vec<_> = case.assets.iter().map(|a| a.id.as_str()).collect();
-                if !asset_ids.contains(&case.book.reporting_currency.as_str()) {
+                let described = case.facts.iter().any(|f| {
+                    f["schema_version"] == "asset_info/1"
+                        && f["asset"] == case.book.reporting_currency.as_str()
+                });
+                if !described {
                     problems.push(format!(
-                        "{}: reporting currency has no asset entry",
+                        "{}: reporting currency has no asset_info",
                         file.display()
                     ));
                 }
@@ -66,11 +69,6 @@ fn recorded_at(
 }
 
 fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
-    let assets: BTreeMap<AssetId, u32> = case
-        .assets
-        .iter()
-        .map(|a| (AssetId::new(a.id.clone()).expect("an asset ID"), a.scale))
-        .collect();
     let facts = case
         .facts
         .iter()
@@ -84,14 +82,13 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
                 .expect("an asset ID"),
             regime: case.book.regime.clone(),
         },
-        assets: assets.clone(),
         facts,
         as_of: None,
         checkpoint: None,
         recorded_at: recorded_at(case)?,
     };
     let result = compute(&request).map_err(|e| format!("input refused: {e:?}"))?;
-    let actual = render(&result, &assets);
+    let actual = render(&result);
     let expected = json!({
         "realizations": case.expected.realizations,
         "income": case.expected.income,
@@ -139,11 +136,6 @@ fn every_vector_resumes_at_every_cut() {
             .iter()
             .map(|f| parse_fact(f).expect("vector facts parse"))
             .collect();
-        let assets: BTreeMap<AssetId, u32> = case
-            .assets
-            .iter()
-            .map(|a| (AssetId::new(a.id.clone()).expect("an asset ID"), a.scale))
-            .collect();
         let book = Book {
             method: method(&case.book.method).expect("a method"),
             reporting_currency: AssetId::new(case.book.reporting_currency.clone())
@@ -153,7 +145,6 @@ fn every_vector_resumes_at_every_cut() {
         let recorded_at = recorded_at(&case).expect("recorded_at parses");
         let request = |facts: Vec<Fact>| ComputeRequest {
             book: book.clone(),
-            assets: assets.clone(),
             facts,
             as_of: None,
             checkpoint: None,

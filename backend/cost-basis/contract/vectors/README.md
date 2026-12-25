@@ -15,14 +15,13 @@ One JSON file per case, grouped by topic (`fifo/`, `avg/`, `transfers/`, ...):
 |---|---|
 | `description` | what the case checks, in one sentence |
 | `book` | `method` (`fifo`, `lifo`, `hifo`, `avg`, `spec_id`), `reporting_currency`, `regime` (`neutral`) |
-| `assets` | each asset's `id` and `scale` |
 | `facts` | the input facts, valid against the fact schemas, in any order (the engine orders them) |
 | `recorded_at` | when present, each fact's `recorded_at` by fact ID: record metadata, beside the facts, never in them. Needed for every fact when a period is closed (spec §13) |
 | `expected` | `realizations`, `income`, `expenses`, `open`, `diagnostics` and, when any, `reconciliation` and `filing`, as below |
 
 `book.method` and `book.reporting_currency` are the method and currency before any `method_election` or
-`reporting_currency` among the facts; `assets` stands in for
-`AssetInfo` facts until that kind exists.
+`reporting_currency` among the facts. Every asset's scale is an `asset_info/1` fact among them (spec
+§5): there's no other list of assets.
 
 ## Output
 

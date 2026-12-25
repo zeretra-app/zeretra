@@ -1,0 +1,8 @@
+{
+  "schema_version": "account_info/1",
+  "id": "account:wallet-1",
+  "occurred_at": "2026-01-01T00:00:00.000000Z",
+  "source": "exchange",
+  "account": "wallet-1",
+  "kind": "spot"
+}

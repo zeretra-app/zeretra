@@ -57,6 +57,8 @@ pub const KINDS: &[&str] = &[
     "reorganization/1",
     "adjustment/1",
     "balance_snapshot/1",
+    "asset_info/1",
+    "account_info/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -139,6 +141,12 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "balance_snapshot/1" => serde_json::from_value::<BalanceSnapshotV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "asset_info/1" => serde_json::from_value::<AssetInfoV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "account_info/1" => serde_json::from_value::<AccountInfoV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -1084,6 +1092,111 @@ impl BalanceSnapshotV1 {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssetInfoV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    asset: String,
+    scale: String,
+    attributes: Option<BTreeMap<String, String>>,
+}
+
+impl AssetInfoV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        // A decimal integer string (c1 has no numbers): 0 to 99, without leading zeros.
+        let b = self.scale.as_bytes();
+        let integer = (1..=2).contains(&b.len())
+            && b.iter().all(u8::is_ascii_digit)
+            && !(b.len() == 2 && b[0] == b'0');
+        if !integer {
+            return Err(FactError::Invalid(format!(
+                "scale: {:?} isn't an integer from 0 to 99",
+                self.scale
+            )));
+        }
+        let scale = self.scale.parse::<u32>().expect("one or two digits");
+        // No attributes is the field left out: one way to say it.
+        let attributes = match self.attributes {
+            Some(a) if a.is_empty() => {
+                return Err(FactError::Invalid(
+                    "attributes: leave the field out when there are none".into(),
+                ));
+            }
+            a => a.unwrap_or_default(),
+        };
+        for (key, text) in &attributes {
+            let snake = key.len() <= 64
+                && key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && key
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+            if !snake {
+                return Err(FactError::Invalid(format!(
+                    "attributes: {key:?} isn't a snake_case key of at most 64 characters"
+                )));
+            }
+            bounded(&format!("attributes.{key}"), text, 256)?;
+        }
+        let body = Body::AssetInfo {
+            asset: asset(self.asset)?,
+            scale,
+            attributes,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountInfoV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    account: String,
+    kind: String,
+    group: Option<String>,
+}
+
+impl AccountInfoV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let kind = core::AccountKind::parse(&self.kind)
+            .ok_or_else(|| FactError::Invalid(format!("unknown account kind {:?}", self.kind)))?;
+        let group = match self.group {
+            Some(g) => {
+                bounded("group", &g, 256)?;
+                Some(core::GroupId::new(g).map_err(FactError::Invalid)?)
+            }
+            None => None,
+        };
+        let body = Body::AccountInfo {
+            account: account(self.account)?,
+            kind,
+            group,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
 /// Parses a method's name: `fifo`, `lifo`, `hifo`, `avg` or `spec_id`.
 pub fn method(name: &str) -> Option<core::Method> {
     Some(match name {
@@ -1100,7 +1213,8 @@ pub fn method(name: &str) -> Option<core::Method> {
 /// `diagnostics` and `filing` (the format is described in `contract/vectors/README.md`). Quantities are written at
 /// their asset's scale, money at its currency's (each entry names it); an exact value is added
 /// beside a rounded one only when they differ.
-pub fn render(result: &ComputeResult, assets: &BTreeMap<AssetId, u32>) -> Value {
+pub fn render(result: &ComputeResult) -> Value {
+    let assets = &result.scales;
     let r = Renderer { assets };
     json!({
         "realizations": result.realizations.iter().map(|x| {
@@ -1410,6 +1524,14 @@ pub fn checkpoint_to_json(c: &core::Checkpoint) -> Value {
         Value::Object(o)
     });
     out.insert("balances".into(), balances.collect());
+    let assets = c.assets.iter().map(|a| {
+        let mut o = Map::new();
+        o.insert("asset".into(), a.asset.as_str().into());
+        o.insert("scale".into(), a.scale.to_string().into());
+        o.insert("first_use".into(), a.first_use.as_str().into());
+        Value::Object(o)
+    });
+    out.insert("assets".into(), assets.collect());
     Value::Object(out)
 }
 
@@ -1519,6 +1641,18 @@ pub fn checkpoint_from_json(v: &Value) -> Result<core::Checkpoint, String> {
             })
         })
         .collect::<Result<_, String>>()?;
+    let assets = list(v, "assets")?
+        .iter()
+        .map(|a| {
+            Ok(core::CheckpointAsset {
+                asset: AssetId::new(text(a, "asset")?)?,
+                scale: text(a, "scale")?
+                    .parse()
+                    .map_err(|_| "scale isn't an integer")?,
+                first_use: Timestamp::parse(text(a, "first_use")?)?,
+            })
+        })
+        .collect::<Result<_, String>>()?;
     Ok(core::Checkpoint {
         engine: text(v, "engine")?.to_owned(),
         book,
@@ -1534,6 +1668,7 @@ pub fn checkpoint_from_json(v: &Value) -> Result<core::Checkpoint, String> {
         elections,
         transit,
         balances,
+        assets,
     })
 }
 
