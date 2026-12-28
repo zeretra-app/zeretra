@@ -20,9 +20,12 @@ fn every_vector_is_well_formed() {
     for file in &files {
         match load_case(file) {
             Ok(case) => {
+                let currency = case.book.reporting_currency.as_str();
                 let described = case.facts.iter().any(|f| {
-                    f["schema_version"] == "asset_info/1"
-                        && f["asset"] == case.book.reporting_currency.as_str()
+                    matches!(
+                        f["schema_version"].as_str(),
+                        Some("asset_info/1" | "asset_alias/1")
+                    ) && f["asset"] == currency
                 });
                 if !described {
                     problems.push(format!(
@@ -97,6 +100,7 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         "reconciliation": case.expected.reconciliation,
         "diagnostics": case.expected.diagnostics,
         "filing": case.expected.filing,
+        "aliases": case.expected.aliases,
     });
     if actual == expected {
         return Ok(());
@@ -110,6 +114,7 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         "reconciliation",
         "diagnostics",
         "filing",
+        "aliases",
     ] {
         if actual[key] != expected[key] {
             diff += &format!(

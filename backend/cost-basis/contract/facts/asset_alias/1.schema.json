@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:facts:asset_alias:1",
+  "title": "asset_alias/1",
+  "description": "An asset is the same asset as another, and always was (docs/cost-basis-model.md D5, §5): every fact naming it is read as naming alias_of, for the whole history. One per aliased asset; an alias of an alias resolves through. Its occurred_at is when it was written, and undoing it is a retraction. A change of asset at a time is a reorganization or a migration, not an alias.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "asset_alias/1"
+    },
+    "id": {
+      "$ref": "urn:zeretra:facts:common#/$defs/fact_id"
+    },
+    "occurred_at": {
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "source": {
+      "$ref": "urn:zeretra:facts:common#/$defs/source"
+    },
+    "source_sequence": {
+      "$ref": "urn:zeretra:facts:common#/$defs/sequence"
+    },
+    "asset": {
+      "description": "The asset ID that's read as another.",
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "alias_of": {
+      "description": "The asset ID it's read as: another asset, which needs an asset_info unless it's itself aliased.",
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "occurred_at",
+    "source",
+    "asset",
+    "alias_of"
+  ],
+  "additionalProperties": false
+}

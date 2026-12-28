@@ -435,6 +435,13 @@ pub enum Body {
         scale: u32,
         attributes: std::collections::BTreeMap<String, String>,
     },
+    /// `asset` is the same asset as `alias_of`, and always was (`asset_alias/1`, D5): every fact
+    /// naming `asset` is read as naming `alias_of`, for the whole history. One per aliased asset;
+    /// an alias of an alias resolves through. Its `occurred_at` is when it was written.
+    AssetAlias {
+        asset: AssetId,
+        alias_of: AssetId,
+    },
     /// What `account` is (`account_info/1`, §6): its kind, and the group it belongs to. One per
     /// account, for the whole history; an account without one is a spot account in no group.
     AccountInfo {
@@ -570,11 +577,13 @@ impl Fact {
             Body::Adjustment { .. } => "adjustment/1",
             Body::BalanceSnapshot { .. } => "balance_snapshot/1",
             Body::AssetInfo { .. } => "asset_info/1",
+            Body::AssetAlias { .. } => "asset_alias/1",
             Body::AccountInfo { .. } => "account_info/1",
         }
     }
 
-    /// Every asset the fact names, so needs a scale for (§5). An asset's own info names it too.
+    /// Every asset the fact names, so needs a scale for (§5). An asset's own info names it too;
+    /// an alias names its target, since the asset aliased needs no scale of its own.
     pub fn assets(&self) -> Vec<&AssetId> {
         match &self.body {
             Body::Exchange(x) => {
@@ -593,6 +602,7 @@ impl Fact {
             | Body::Expense { asset, .. }
             | Body::Slash { asset, .. }
             | Body::AssetInfo { asset, .. } => vec![asset],
+            Body::AssetAlias { alias_of, .. } => vec![alias_of],
             Body::Reorganization {
                 from,
                 outputs,
@@ -623,6 +633,67 @@ impl Fact {
             | Body::PeriodClose { .. }
             | Body::Dismiss { .. }
             | Body::AccountInfo { .. } => Vec::new(),
+        }
+    }
+
+    /// Every asset an alias renames in this fact (§5): those `assets` gives, except an info's
+    /// and an alias's, which are about the asset itself.
+    pub fn assets_mut(&mut self) -> Vec<&mut AssetId> {
+        match &mut self.body {
+            Body::Exchange(x) => {
+                let mut out = vec![&mut x.give.asset, &mut x.get.asset];
+                out.extend(
+                    x.fee
+                        .iter_mut()
+                        .chain(&mut x.valuation)
+                        .map(|a| &mut a.asset),
+                );
+                out
+            }
+            Body::TransferIn(t) | Body::TransferOut(t) => vec![&mut t.asset],
+            Body::LotSelect { selections, .. } => {
+                selections.iter_mut().map(|s| &mut s.asset).collect()
+            }
+            Body::MethodElection { asset, .. } => asset.iter_mut().collect(),
+            Body::ReportingCurrency { currency, .. } => vec![currency],
+            Body::Rebase { asset, .. }
+            | Body::Adjustment { asset, .. }
+            | Body::BalanceSnapshot { asset, .. }
+            | Body::Fee { asset, .. }
+            | Body::Expense { asset, .. }
+            | Body::Slash { asset, .. } => vec![asset],
+            Body::Reorganization {
+                from,
+                outputs,
+                cash,
+            } => {
+                let mut out = vec![from];
+                out.extend(outputs.iter_mut().chain(cash).map(|o| &mut o.asset));
+                out
+            }
+            Body::OpeningBalance { asset, basis, .. } => {
+                let mut out = vec![asset];
+                out.extend(basis.iter_mut().map(|b| &mut b.asset));
+                out
+            }
+            Body::BasisDeclaration { cost, .. } => vec![&mut cost.asset],
+            Body::Income {
+                asset, valuation, ..
+            } => {
+                let mut out = vec![asset];
+                out.extend(valuation.iter_mut().map(|v| &mut v.asset));
+                out
+            }
+            Body::PriceObservation { asset, quote, .. } => vec![asset, quote],
+            Body::TransferLink { .. }
+            | Body::PeriodDefinition { .. }
+            | Body::FilingElection { .. }
+            | Body::Retract { .. }
+            | Body::PeriodClose { .. }
+            | Body::Dismiss { .. }
+            | Body::AccountInfo { .. }
+            | Body::AssetInfo { .. }
+            | Body::AssetAlias { .. } => Vec::new(),
         }
     }
 }

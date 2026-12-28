@@ -36,9 +36,10 @@ pub struct Book {
 pub struct ComputeRequest {
     pub book: Book,
     /// In any order: the engine orders them (§4). Every asset a fact names, and the book's
-    /// reporting currency, needs exactly one `asset_info` among them (§5). When resuming from a
-    /// checkpoint: every fact after its cut, every fact those name or are named by (links,
-    /// selections, the other side of a transfer), and every asset and account info. Facts at or
+    /// reporting currency, needs exactly one `asset_info` among them (§5), unless an
+    /// `asset_alias` reads it as another asset. When resuming from a checkpoint: every fact after
+    /// its cut, every fact those name or are named by (links, selections, the other side of a
+    /// transfer), and every asset info, asset alias and account info. Facts at or
     /// before the cut are read only as references; sending all facts is also correct.
     pub facts: Vec<Fact>,
     /// Fold only facts whose effective time is at or before this.
@@ -314,8 +315,10 @@ pub struct ComputeResult {
     /// filing election folded, in this or an earlier computation.
     pub filing: Vec<FactId>,
     /// Every asset's scale, from the `asset_info` facts that count (§5): the decimals each
-    /// quantity is written with.
+    /// quantity is written with. An aliased asset has none: the result names only its target.
     pub scales: BTreeMap<AssetId, u32>,
+    /// The aliases applied (§5): each aliased asset, and the asset it was read as throughout.
+    pub aliases: BTreeMap<AssetId, AssetId>,
     /// The state at the end, cut at the last fact folded (in this or an earlier computation), so
     /// the same facts give the same checkpoint however they were split.
     pub checkpoint: Checkpoint,

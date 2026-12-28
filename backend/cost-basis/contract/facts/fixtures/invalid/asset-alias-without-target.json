@@ -1,0 +1,7 @@
+{
+  "schema_version": "asset_alias/1",
+  "id": "alias:XBT",
+  "occurred_at": "2026-01-01T00:00:00.000000Z",
+  "source": "manual",
+  "asset": "XBT"
+}

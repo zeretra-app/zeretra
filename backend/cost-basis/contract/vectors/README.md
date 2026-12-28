@@ -17,7 +17,7 @@ One JSON file per case, grouped by topic (`fifo/`, `avg/`, `transfers/`, ...):
 | `book` | `method` (`fifo`, `lifo`, `hifo`, `avg`, `spec_id`), `reporting_currency`, `regime` (`neutral`) |
 | `facts` | the input facts, valid against the fact schemas, in any order (the engine orders them) |
 | `recorded_at` | when present, each fact's `recorded_at` by fact ID: record metadata, beside the facts, never in them. Needed for every fact when a period is closed (spec §13) |
-| `expected` | `realizations`, `income`, `expenses`, `open`, `diagnostics` and, when any, `reconciliation` and `filing`, as below |
+| `expected` | `realizations`, `income`, `expenses`, `open`, `diagnostics` and, when any, `reconciliation`, `filing` and `aliases`, as below |
 
 `book.method` and `book.reporting_currency` are the method and currency before any `method_election` or
 `reporting_currency` among the facts. Every asset's scale is an `asset_info/1` fact among them (spec
@@ -42,6 +42,7 @@ is omitted.
 | `reconciliation` | per balance snapshot (spec §12): `snapshot`, `scope`, `observed`, `computed` (the balance the facts state: negative when more left than came in), `difference` (observed − computed; absent when `conflicting`), `status` (`matched`, `differs` or `conflicting`); absent means no snapshot | fold order |
 | `diagnostics` | `kind`, `severity`, `at` (a fact ID), and `scope` and `qty` when they apply | fold order |
 | `filing` | the fiscal periods (IDs) the book is elected to file (spec §10.2); absent means none | by period start |
+| `aliases` | the aliases applied (spec §5): `asset`, and `alias_of`, the last target it's read as through any chain. Every other list names only targets; absent means none | by `asset` |
 
 A `node` is `{"origin": "f2"}` for an intake, `{"origin": "f2", "event": "f3"}` for what's left of it
 after `f3` or what `f3` carried in, and `{"shortfall": "f4"}` for quantity spent beyond what was open.

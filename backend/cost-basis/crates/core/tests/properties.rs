@@ -526,13 +526,11 @@ fn with_infos(mut recorded: BTreeMap<FactId, Timestamp>) -> BTreeMap<FactId, Tim
     recorded
 }
 
-/// A request for `facts`, with every asset's info added unless they give one.
+/// A request for `facts`, with every asset's info added unless they give one of those.
 fn request(method: Method, mut facts: Vec<Fact>) -> ComputeRequest {
-    if !facts
-        .iter()
-        .any(|f| matches!(f.body, Body::AssetInfo { .. }))
-    {
-        facts.extend(infos());
+    let defaults = infos();
+    if !facts.iter().any(|f| defaults.iter().any(|i| i.id == f.id)) {
+        facts.extend(defaults);
     }
     ComputeRequest {
         book: Book {
@@ -1369,6 +1367,7 @@ fn in_pieces_with(
         diagnostics,
         filing: last.filing,
         scales: last.scales,
+        aliases: last.aliases,
         checkpoint: last.checkpoint,
     }
 }
@@ -3713,14 +3712,20 @@ proptest! {
         late in prop::collection::vec(any::<bool>(), 120),
         written_late in any::<bool>(),
         of_usd in any::<bool>(),
+        picks in prop::collection::vec(any::<bool>(), 40),
     ) {
         let target = if of_usd { usd() } else { xyz() };
         let base = facts(&ops);
         let c = closed(&base, end, &late, &[], false);
-        let mut all = c.facts.clone();
+        // Some facts name the target by an old name, read as it: the scale is the target's,
+        // used from the first use of either.
+        let mut all = renamed(&c.facts, &picks, &target, &old_name(&target));
+        let alias = alias_fact("a1", &old_name(&target), &target, at(0));
+        all.push(alias.clone());
         all.extend(infos());
         all.extend(scale_correction(&target));
         let mut recorded = c.recorded.clone();
+        recorded.insert(alias.id, at(500));
         for f in scale_correction(&target) {
             recorded.insert(f.id, at(if written_late { 2000 } else { 500 }));
         }
@@ -3761,7 +3766,7 @@ proptest! {
             corrected.extend(infos_with(&target, scale, &named));
             let want = run_with(method, corrected, &c.recorded, None);
             prop_assert_eq!(got.scales.get(&target), Some(&scale));
-            prop_assert_eq!(got, want);
+            prop_assert_eq!(without_names(got), without_names(want));
         }
     }
 
@@ -3779,14 +3784,18 @@ proptest! {
         of_usd in any::<bool>(),
         cut_picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
         minimal in any::<bool>(),
+        picks in prop::collection::vec(any::<bool>(), 40),
     ) {
         let target = if of_usd { usd() } else { xyz() };
         let base = facts(&ops);
         let c = closed(&base, end, &late, &dismissed, false);
-        let mut all = c.facts.clone();
+        let mut all = renamed(&c.facts, &picks, &target, &old_name(&target));
+        let alias = alias_fact("a1", &old_name(&target), &target, at(0));
+        all.push(alias.clone());
         all.extend(infos());
         all.extend(scale_correction(&target));
         let mut recorded = c.recorded.clone();
+        recorded.insert(alias.id, at(500));
         for f in scale_correction(&target) {
             recorded.insert(f.id, at(if written_late { 2000 } else { 500 }));
         }
@@ -3902,4 +3911,352 @@ fn infos_are_checked() {
         .map(|e| e.message)
         .collect();
     assert_eq!(refused, ["the checkpoint holds XYZ at another scale"]);
+}
+
+/// The name an alias reads as `target`: `XYZ-old` or `USD-old`.
+fn old_name(target: &AssetId) -> AssetId {
+    AssetId::new(format!("{target}-old")).unwrap()
+}
+
+/// `facts` with every `from` named by those picked renamed to `to`.
+fn renamed(facts: &[Fact], picks: &[bool], from: &AssetId, to: &AssetId) -> Vec<Fact> {
+    facts
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let mut f = f.clone();
+            if picks.get(i).copied().unwrap_or(false) {
+                for asset in f.assets_mut() {
+                    if asset == from {
+                        *asset = to.clone();
+                    }
+                }
+            }
+            f
+        })
+        .collect()
+}
+
+fn alias_fact(name: &str, asset: &AssetId, of: &AssetId, written: Timestamp) -> Fact {
+    Fact {
+        id: id(name.into()),
+        occurred_at: written,
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::AssetAlias {
+            asset: asset.clone(),
+            alias_of: of.clone(),
+        },
+    }
+}
+
+/// `target`'s old name's own info, at `scale`: needed when no alias reads it as `target`.
+fn old_info(target: &AssetId, scale: u32) -> Fact {
+    Fact {
+        id: id(format!("asset-{target}-old")),
+        occurred_at: at(0),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::AssetInfo {
+            asset: old_name(target),
+            scale,
+            attributes: BTreeMap::new(),
+        },
+    }
+}
+
+/// A result without what only names differ in: the aliases applied, and the checkpoint's assets
+/// (listed by the names the facts used).
+fn without_names(mut r: ComputeResult) -> ComputeResult {
+    r.aliases.clear();
+    r.checkpoint.assets.clear();
+    r
+}
+
+/// The scale `infos()` gives `target`.
+fn scale_of(target: &AssetId) -> u32 {
+    if *target == usd() { 2 } else { 0 }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// An alias makes two names one asset for the whole history (§5): facts naming the old name
+    /// are computed exactly as if they named the target, through a chain or not, the reporting
+    /// currency's name included, whenever the alias was written, and with any info of the old
+    /// name's own (never read). The result lists the aliases applied.
+    #[test]
+    fn an_alias_is_one_name(
+        ops in history(None, true, true),
+        method in method(),
+        picks in prop::collection::vec(any::<bool>(), 40),
+        of_usd in any::<bool>(),
+        chain in any::<bool>(),
+        book_old in any::<bool>(),
+        own_scale in prop::option::of(0u32..5),
+        written in 0usize..2000,
+        as_of in prop::option::of(0usize..420),
+    ) {
+        let target = if of_usd { usd() } else { xyz() };
+        let old = old_name(&target);
+        let mut aliased = renamed(&facts(&ops), &picks, &target, &old);
+        let mut want_aliases = BTreeMap::from([(old.clone(), target.clone())]);
+        if chain {
+            let mid = AssetId::new(format!("{target}-mid")).unwrap();
+            aliased.push(alias_fact("a1", &old, &mid, at(written)));
+            aliased.push(alias_fact("a2", &mid, &target, at(written)));
+            want_aliases.insert(mid, target.clone());
+        } else {
+            aliased.push(alias_fact("a1", &old, &target, at(written)));
+        }
+        if let Some(scale) = own_scale {
+            aliased.push(old_info(&target, scale));
+        }
+        let mut req = request(method, aliased);
+        if of_usd && book_old {
+            req.book.reporting_currency = old.clone();
+        }
+        req.as_of = as_of.map(at);
+        let mut got = compute(&req).expect("valid");
+        let want = run_with(method, facts(&ops), &BTreeMap::new(), as_of.map(at));
+        // The checkpoint keeps the book as given: only resumed under the same name.
+        got.checkpoint.book = want.checkpoint.book.clone();
+        prop_assert_eq!(&got.aliases, &want_aliases);
+        prop_assert!(got.scales.keys().all(|a| !want_aliases.contains_key(a)));
+        prop_assert_eq!(without_names(got), without_names(want));
+    }
+
+    /// An alias recorded after a close is late when either name was used before the closed
+    /// period's end (§13): it's held, and the two names stay two assets. Otherwise it applies to
+    /// the whole history.
+    #[test]
+    fn a_late_alias_is_held(
+        ops in history(None, true, true),
+        method in method(),
+        end in 1usize..420,
+        late in prop::collection::vec(any::<bool>(), 120),
+        picks in prop::collection::vec(any::<bool>(), 40),
+        written_late in any::<bool>(),
+        of_usd in any::<bool>(),
+        book_old in any::<bool>(),
+    ) {
+        let target = if of_usd { usd() } else { xyz() };
+        let old = old_name(&target);
+        let base = facts(&ops);
+        let c = closed(&base, end, &late, &[], false);
+        // The book may name its currency by the old name: still used by every fact.
+        let run_as = |facts: Vec<Fact>, recorded: &BTreeMap<FactId, Timestamp>| {
+            let mut req = request(method, facts);
+            req.recorded_at = with_infos(recorded.clone());
+            if of_usd && book_old {
+                req.book.reporting_currency = old_name(&usd());
+            }
+            compute(&req).expect("generated input is valid")
+        };
+        let named = renamed(&c.facts, &picks, &target, &old);
+        let alias = alias_fact("a1", &old, &target, at(2000));
+        let info = old_info(&target, scale_of(&target));
+        let mut all = named.clone();
+        all.extend([alias.clone(), info.clone()]);
+        let mut recorded = c.recorded.clone();
+        recorded.insert(alias.id.clone(), at(if written_late { 2000 } else { 500 }));
+        recorded.insert(info.id.clone(), at(500));
+        let mut got = run_as(all, &recorded);
+        // Either name: the alias would merge them. The reporting currency is used by every fact
+        // that names an asset.
+        let used = base.iter().any(|f| {
+            !c.late.contains(&f.id)
+                && f.occurred_at < at(end)
+                && (if of_usd { !f.assets().is_empty() } else { f.assets().contains(&&xyz()) })
+        });
+        if written_late && used {
+            let mut apart = named;
+            apart.push(info);
+            let mut want = run_as(apart, &recorded);
+            prop_assert!(got.aliases.is_empty());
+            let held = |d: &zeretra_cost_basis_core::Diagnostic| {
+                d.kind == DiagnosticKind::HeldForReview && d.at == alias.id
+            };
+            prop_assert_eq!(got.diagnostics.iter().filter(|d| held(d)).count(), 1);
+            got.diagnostics.retain(|d| !held(d));
+            want.diagnostics.retain(|d| !held(d));
+            // Reached to be held, the alias moves the cut: the checkpoint is resume's to check.
+            got.checkpoint = want.checkpoint.clone();
+            prop_assert_eq!(got, want);
+        } else {
+            let want = run_with(method, c.facts.clone(), &c.recorded, None);
+            got.checkpoint.book = want.checkpoint.book.clone();
+            prop_assert_eq!(&got.aliases, &BTreeMap::from([(old, target)]));
+            prop_assert_eq!(without_names(got), without_names(want));
+        }
+    }
+
+    /// Resuming equals computing from zero with an alias, applied, held or dismissed, cut
+    /// anywhere: the checkpoint records each name's first use and what it was read as.
+    #[test]
+    fn resume_equals_full_with_an_alias(
+        ops in history(None, true, true),
+        method in method(),
+        end in 1usize..420,
+        late in prop::collection::vec(any::<bool>(), 120),
+        dismissed in prop::collection::vec(any::<bool>(), 120),
+        picks in prop::collection::vec(any::<bool>(), 40),
+        written_late in any::<bool>(),
+        dismiss_it in any::<bool>(),
+        of_usd in any::<bool>(),
+        written in 0usize..2000,
+        cut_picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let target = if of_usd { usd() } else { xyz() };
+        let old = old_name(&target);
+        let base = facts(&ops);
+        let c = closed(&base, end, &late, &dismissed, false);
+        let mut all = renamed(&c.facts, &picks, &target, &old);
+        let alias = alias_fact("a1", &old, &target, at(written));
+        let info = old_info(&target, scale_of(&target));
+        let mut recorded = c.recorded.clone();
+        recorded.insert(alias.id.clone(), at(if written_late { 2000 } else { 500 }));
+        recorded.insert(info.id.clone(), at(500));
+        if dismiss_it {
+            let d = Fact {
+                id: id("da".into()),
+                occurred_at: at(0),
+                source: "test".into(),
+                source_sequence: None,
+                body: Body::Dismiss { fact: alias.id.clone(), reason: "test".into() },
+            };
+            recorded.insert(d.id.clone(), at(3000));
+            all.push(d);
+        }
+        all.extend([alias, info]);
+        let full = run_with(method, all.clone(), &recorded, None);
+        let pieces = in_pieces_with(method, &all, &recorded, &cuts(&ops, &cut_picks), minimal);
+        prop_assert_eq!(pieces, full);
+    }
+}
+
+/// An alias names another asset that has an info, once per aliased asset and without a cycle;
+/// a fact that names one asset twice once aliases are applied is refused like any other; and a
+/// checkpoint resumes only under the aliases it was computed with.
+#[test]
+fn aliases_are_checked() {
+    let messages = |req: &ComputeRequest| -> Vec<String> {
+        compute(req)
+            .unwrap_err()
+            .into_iter()
+            .map(|e| e.message)
+            .collect()
+    };
+    let with = |facts: Vec<Fact>| request(Method::Fifo, facts);
+    let a = |s: &str| AssetId::new(s).unwrap();
+    let old = old_name(&xyz());
+    let to_xyz = alias_fact("a1", &old, &xyz(), at(0));
+    assert_eq!(
+        messages(&with(vec![alias_fact("a1", &xyz(), &xyz(), at(0))])),
+        ["XYZ can't be an alias of itself"]
+    );
+    assert_eq!(
+        messages(&with(vec![
+            to_xyz.clone(),
+            alias_fact("a2", &old, &abc(), at(0))
+        ])),
+        ["XYZ-old has two aliases"]
+    );
+    assert_eq!(
+        messages(&with(vec![
+            alias_fact("a1", &a("P"), &a("Q"), at(0)),
+            alias_fact("a2", &a("Q"), &a("P"), at(0)),
+        ])),
+        [
+            "P's alias leads back through a cycle",
+            "Q's alias leads back through a cycle",
+            "unknown asset Q",
+            "unknown asset P",
+        ]
+    );
+    assert_eq!(
+        messages(&with(vec![alias_fact("a1", &old, &a("NOPE"), at(0))])),
+        ["unknown asset NOPE"]
+    );
+    let exchange = |kind, give: AssetId, get: AssetId| Fact {
+        id: id("w".into()),
+        occurred_at: at(10),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::Exchange(Exchange {
+            account: account(0),
+            give: Amount {
+                asset: give,
+                qty: whole(1),
+            },
+            get: Amount {
+                asset: get,
+                qty: whole(1),
+            },
+            fee: None,
+            valuation: None,
+            kind,
+        }),
+    };
+    assert_eq!(
+        messages(&with(vec![
+            to_xyz.clone(),
+            exchange(ExchangeKind::Wrap, old.clone(), xyz())
+        ])),
+        ["a wrap or migration must change the asset once aliases are applied"]
+    );
+    // A trade may give and get one asset: it disposes and reacquires.
+    compute(&with(vec![
+        to_xyz.clone(),
+        exchange(ExchangeKind::Trade, old.clone(), xyz()),
+    ]))
+    .expect("a trade of one asset");
+    let mut price = observation_of(&old, &xyz());
+    price.id = id("o".into());
+    assert_eq!(
+        messages(&with(vec![to_xyz.clone(), price])),
+        ["a price must quote another asset once aliases are applied"]
+    );
+    // The book's reporting currency is read through the aliases, and needs no info of its own.
+    let mut usd_old = with(vec![alias_fact("a1", &old_name(&usd()), &usd(), at(0))]);
+    usd_old.book.reporting_currency = old_name(&usd());
+    assert_eq!(compute(&usd_old).expect("valid").checkpoint.currency, usd());
+    // A checkpoint computed under no alias can't resume under one, nor the other way round.
+    let buy = exchange(ExchangeKind::Trade, usd(), old.clone());
+    let apart = with(vec![buy.clone(), old_info(&xyz(), 0)]);
+    let merged = with(vec![buy, old_info(&xyz(), 0), to_xyz]);
+    let mut resumed = merged.clone();
+    resumed.checkpoint = Some(compute(&apart).expect("valid").checkpoint);
+    assert_eq!(
+        messages(&resumed),
+        [
+            "the checkpoint holds XYZ-old under another alias",
+            // Its lots are in XYZ-old, no longer an asset of its own.
+            "the checkpoint holds unknown asset XYZ-old",
+        ]
+    );
+    let mut resumed = apart;
+    resumed.checkpoint = Some(compute(&merged).expect("valid").checkpoint);
+    assert_eq!(
+        messages(&resumed),
+        ["the checkpoint holds XYZ-old under another alias"]
+    );
+}
+
+/// One unit of `asset` worth 1.00 of `quote`, for no event.
+fn observation_of(asset: &AssetId, quote: &AssetId) -> Fact {
+    Fact {
+        id: id("o".into()),
+        occurred_at: at(10),
+        source: "test".into(),
+        source_sequence: None,
+        body: Body::PriceObservation {
+            asset: asset.clone(),
+            quote: quote.clone(),
+            price: cents(100),
+            observer: Observer::Oracle,
+            for_event: None,
+        },
+    }
 }

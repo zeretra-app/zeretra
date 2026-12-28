@@ -1,0 +1,197 @@
+{
+  "description": "An alias of an alias resolves through to the last target, and the book's reporting currency is read through the aliases too: only the final target needs an asset_info, and every entry names it.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "usd",
+    "regime": "neutral"
+  },
+  "facts": [
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-USD",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "USD",
+      "scale": "2"
+    },
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-btc-1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "btc-1",
+      "scale": "8"
+    },
+    {
+      "schema_version": "asset_alias/1",
+      "id": "a1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "XBT",
+      "alias_of": "BTC"
+    },
+    {
+      "schema_version": "asset_alias/1",
+      "id": "a2",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "BTC",
+      "alias_of": "btc-1"
+    },
+    {
+      "schema_version": "asset_alias/1",
+      "id": "a3",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "usd",
+      "alias_of": "USD"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "usd",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XBT",
+        "qty": "0.01"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "BTC",
+        "qty": "0.004"
+      },
+      "get": {
+        "asset": "usd",
+        "qty": "50.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "btc-1"
+        },
+        "currency": "USD",
+        "qty": "0.00400000",
+        "proceeds": "50.00",
+        "basis": "40.00",
+        "gain": "10.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "0.00400000",
+            "cost": "40.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "900.00",
+        "cost": "900.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "50.00",
+        "cost": "50.00",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "btc-1"
+        },
+        "currency": "USD",
+        "qty": "0.00600000",
+        "cost": "60.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [],
+    "aliases": [
+      {
+        "asset": "BTC",
+        "alias_of": "btc-1"
+      },
+      {
+        "asset": "XBT",
+        "alias_of": "btc-1"
+      },
+      {
+        "asset": "usd",
+        "alias_of": "USD"
+      }
+    ]
+  }
+}

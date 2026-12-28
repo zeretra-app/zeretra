@@ -59,6 +59,7 @@ pub const KINDS: &[&str] = &[
     "balance_snapshot/1",
     "asset_info/1",
     "account_info/1",
+    "asset_alias/1",
 ];
 
 /// Parses one fact from its c1 JSON text.
@@ -147,6 +148,9 @@ pub fn parse_fact(value: &Value) -> Result<Fact, FactError> {
             .map_err(invalid)?
             .into_fact(),
         "account_info/1" => serde_json::from_value::<AccountInfoV1>(value.clone())
+            .map_err(invalid)?
+            .into_fact(),
+        "asset_alias/1" => serde_json::from_value::<AssetAliasV1>(value.clone())
             .map_err(invalid)?
             .into_fact(),
         other => Err(FactError::Unsupported(other.to_owned())),
@@ -1197,6 +1201,35 @@ impl AccountInfoV1 {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssetAliasV1 {
+    schema_version: String,
+    id: String,
+    occurred_at: String,
+    source: String,
+    source_sequence: Option<String>,
+    asset: String,
+    alias_of: String,
+}
+
+impl AssetAliasV1 {
+    fn into_fact(self) -> Result<Fact, FactError> {
+        let body = Body::AssetAlias {
+            asset: asset(self.asset)?,
+            alias_of: asset(self.alias_of)?,
+        };
+        Common {
+            schema_version: self.schema_version,
+            id: self.id,
+            occurred_at: self.occurred_at,
+            source: self.source,
+            source_sequence: self.source_sequence,
+        }
+        .into_fact(body)
+    }
+}
+
 /// Parses a method's name: `fifo`, `lifo`, `hifo`, `avg` or `spec_id`.
 pub fn method(name: &str) -> Option<core::Method> {
     Some(match name {
@@ -1210,7 +1243,7 @@ pub fn method(name: &str) -> Option<core::Method> {
 }
 
 /// Renders a result as JSON: `realizations`, `income`, `expenses`, `open`, `reconciliation`,
-/// `diagnostics` and `filing` (the format is described in `contract/vectors/README.md`). Quantities are written at
+/// `diagnostics`, `filing` and `aliases` (the format is described in `contract/vectors/README.md`). Quantities are written at
 /// their asset's scale, money at its currency's (each entry names it); an exact value is added
 /// beside a rounded one only when they differ.
 pub fn render(result: &ComputeResult) -> Value {
@@ -1304,6 +1337,10 @@ pub fn render(result: &ComputeResult) -> Value {
         }).collect::<Vec<_>>(),
         "diagnostics": result.diagnostics.iter().map(|d| diagnostic(&r, d)).collect::<Vec<_>>(),
         "filing": result.filing.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+        "aliases": result.aliases.iter().map(|(asset, to)| json!({
+            "asset": asset.as_str(),
+            "alias_of": to.as_str(),
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -1529,6 +1566,9 @@ pub fn checkpoint_to_json(c: &core::Checkpoint) -> Value {
         o.insert("asset".into(), a.asset.as_str().into());
         o.insert("scale".into(), a.scale.to_string().into());
         o.insert("first_use".into(), a.first_use.as_str().into());
+        if let Some(to) = &a.alias_of {
+            o.insert("alias_of".into(), to.as_str().into());
+        }
         Value::Object(o)
     });
     out.insert("assets".into(), assets.collect());
@@ -1650,6 +1690,10 @@ pub fn checkpoint_from_json(v: &Value) -> Result<core::Checkpoint, String> {
                     .parse()
                     .map_err(|_| "scale isn't an integer")?,
                 first_use: Timestamp::parse(text(a, "first_use")?)?,
+                alias_of: match a.get("alias_of") {
+                    Some(_) => Some(AssetId::new(text(a, "alias_of")?)?),
+                    None => None,
+                },
             })
         })
         .collect::<Result<_, String>>()?;

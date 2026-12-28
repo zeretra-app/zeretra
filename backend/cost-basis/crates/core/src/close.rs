@@ -66,13 +66,16 @@ struct Close<'a> {
 
 struct Reviewer<'a, 'f> {
     facts: &'f BTreeMap<&'a FactId, &'a Fact>,
-    /// asset → the counting facts naming it (an asset's own info aside).
+    /// Each aliased asset's component (§5): an asset is used when any asset it may be merged with
+    /// is. An asset no alias names is its own.
+    class: &'f BTreeMap<&'a AssetId, &'a AssetId>,
+    /// component → the counting facts naming one of its assets (infos and aliases aside).
     users: BTreeMap<&'a AssetId, Vec<&'a FactId>>,
     /// Every counting fact naming an asset: the book's reporting currency is used by all of them.
     any: Vec<&'a FactId>,
     currency: &'a AssetId,
-    /// Each asset's first use before a checkpoint's cut: a resume doesn't receive those facts.
-    prior: &'f BTreeMap<AssetId, Timestamp>,
+    /// Each component's first use before a checkpoint's cut: a resume doesn't receive those facts.
+    prior: BTreeMap<&'f AssetId, Timestamp>,
     first: BTreeMap<&'a AssetId, Option<Timestamp>>,
     recorded: &'a BTreeMap<FactId, Timestamp>,
     closes: Vec<Close<'a>>,
@@ -106,9 +109,11 @@ impl<'a> Reviewer<'a, '_> {
             | Body::AccountInfo { .. } => {
                 return None;
             }
-            // An asset's scale holds for the whole history: it changes the books from the
-            // asset's first use (§5).
-            Body::AssetInfo { asset, .. } => return self.first_use(asset),
+            // An asset's scale, and an alias, hold for the whole history: they change the books
+            // from the first use of anything they touch (§5).
+            Body::AssetInfo { asset, .. } | Body::AssetAlias { asset, .. } => {
+                return self.first_use(asset);
+            }
             Body::Retract { fact: target, .. } => {
                 return match self.facts.get(target) {
                     Some(t) => self.touched(&t.id),
@@ -156,14 +161,16 @@ impl<'a> Reviewer<'a, '_> {
         }
     }
 
-    /// When an asset is first used in the books: the earliest fold of a counting fact naming it
-    /// that isn't held (a held fact is computed as if absent), or before a checkpoint's cut. The
-    /// book's reporting currency is used by every fact that names an asset.
+    /// When an asset is first used in the books: the earliest fold of a counting fact naming it,
+    /// or an asset of its component, that isn't held (a held fact is computed as if absent), or
+    /// before a checkpoint's cut. The book's reporting currency is used by every fact that names
+    /// an asset.
     fn first_use(&mut self, asset: &'a AssetId) -> Option<Timestamp> {
+        let asset = class_of(self.class, asset);
         if let Some(t) = self.first.get(asset) {
             return t.clone();
         }
-        let users = if asset == self.currency {
+        let users = if asset == class_of(self.class, self.currency) {
             self.any.clone()
         } else {
             self.users.get(asset).cloned().unwrap_or_default()
@@ -246,6 +253,11 @@ impl<'a> Reviewer<'a, '_> {
     }
 }
 
+/// An asset's component under the aliases: itself when no alias names it.
+fn class_of<'a>(class: &BTreeMap<&'a AssetId, &'a AssetId>, asset: &'a AssetId) -> &'a AssetId {
+    class.get(asset).copied().unwrap_or(asset)
+}
+
 /// A fact's own time in the fold: an election's is its period's start.
 fn effective(facts: &BTreeMap<&FactId, &Fact>, id: &FactId) -> Timestamp {
     let fact = facts[id];
@@ -273,14 +285,15 @@ fn use_time(facts: &BTreeMap<&FactId, &Fact>, id: &FactId, status: &Status) -> O
 
 /// Reviews every fact against the counting closes. `counts` is each fact's standing under the
 /// retractions; closes, dismissals and periods are never held, so it doesn't depend on this.
-/// `currency` is the book's reporting currency, and `prior` each asset's first use before a
-/// checkpoint's cut.
+/// `currency` is the book's reporting currency, `prior` each asset's first use before a
+/// checkpoint's cut, and `class` each aliased asset's component (`alias::components`).
 pub(crate) fn review<'a>(
     facts: &BTreeMap<&'a FactId, &'a Fact>,
     counts: impl Fn(&FactId) -> bool,
     recorded: &'a BTreeMap<FactId, Timestamp>,
     currency: &'a AssetId,
     prior: &BTreeMap<AssetId, Timestamp>,
+    class: &BTreeMap<&'a AssetId, &'a AssetId>,
 ) -> Review<'a> {
     let mut result = Review::default();
     let mut closes = Vec::new();
@@ -325,7 +338,7 @@ pub(crate) fn review<'a>(
     let mut users: BTreeMap<&AssetId, Vec<&FactId>> = BTreeMap::new();
     let mut any = Vec::new();
     for &fact in facts.values().filter(|f| counts(&f.id)) {
-        if matches!(fact.body, Body::AssetInfo { .. }) {
+        if matches!(fact.body, Body::AssetInfo { .. } | Body::AssetAlias { .. }) {
             continue;
         }
         let named = fact.assets();
@@ -333,7 +346,10 @@ pub(crate) fn review<'a>(
             any.push(&fact.id);
         }
         for asset in named {
-            users.entry(asset).or_default().push(&fact.id);
+            users
+                .entry(class_of(class, asset))
+                .or_default()
+                .push(&fact.id);
         }
     }
     // Every use, once each fact's standing is known.
@@ -352,12 +368,22 @@ pub(crate) fn review<'a>(
         result.uses = uses(&|_| Status::OnTime);
         return result;
     }
+    // A checkpoint's first uses, by component: the earliest of any asset in it.
+    let mut first_before: BTreeMap<&AssetId, Timestamp> = BTreeMap::new();
+    for (asset, at) in prior {
+        let c = class.get(asset).copied().unwrap_or(asset);
+        let first = first_before.entry(c).or_insert_with(|| at.clone());
+        if at < first {
+            *first = at.clone();
+        }
+    }
     let mut reviewer = Reviewer {
         facts,
+        class,
         users,
         any: any.clone(),
         currency,
-        prior,
+        prior: first_before,
         first: BTreeMap::new(),
         recorded,
         closes,

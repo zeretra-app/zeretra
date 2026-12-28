@@ -34,8 +34,9 @@ pub struct Checkpoint {
     pub transit: Vec<CheckpointTransit>,
     /// The balance the facts state, by scope (§12): every scope not at zero.
     pub balances: Vec<CheckpointBalance>,
-    /// Every asset used by the cut, by asset: the scale its base units are in, and when it was
-    /// first used (closes judge a later `asset_info` by it, §13).
+    /// Every asset used by the cut, by asset as the facts named it: the scale its base units are
+    /// in, when it was first used (closes judge a later `asset_info` or `asset_alias` by it,
+    /// §13), and the asset it was read as, when aliased (§5).
     pub assets: Vec<CheckpointAsset>,
 }
 
@@ -44,6 +45,7 @@ pub struct CheckpointAsset {
     pub asset: crate::fact::AssetId,
     pub scale: u32,
     pub first_use: Timestamp,
+    pub alias_of: Option<crate::fact::AssetId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +114,7 @@ pub(crate) fn snapshot(
     cut: Option<Timestamp>,
     next_seq: usize,
     used: &BTreeMap<crate::fact::AssetId, Timestamp>,
+    aliases: &BTreeMap<crate::fact::AssetId, crate::fact::AssetId>,
 ) -> Checkpoint {
     let mut lots = Vec::new();
     let mut pools = Vec::new();
@@ -198,10 +201,14 @@ pub(crate) fn snapshot(
             .collect(),
         assets: used
             .iter()
-            .map(|(asset, first_use)| CheckpointAsset {
-                asset: asset.clone(),
-                scale: state.scales[asset],
-                first_use: first_use.clone(),
+            .map(|(asset, first_use)| {
+                let alias_of = aliases.get(asset).cloned();
+                CheckpointAsset {
+                    asset: asset.clone(),
+                    scale: state.scales[alias_of.as_ref().unwrap_or(asset)],
+                    first_use: first_use.clone(),
+                    alias_of,
+                }
             })
             .collect(),
     }
@@ -306,7 +313,7 @@ pub(crate) fn assets(checkpoint: &Checkpoint) -> BTreeSet<&crate::fact::AssetId>
 /// after the cut, every period definition, election and filing election (a later fiscal period
 /// is checked against all earlier ones, an election takes effect at its period's start, not when
 /// it was written, and a result lists every period its book files), every close and dismissal,
-/// every asset and account info (they hold for the whole history), every link, selection,
+/// every asset info, asset alias and account info (they hold for the whole history), every link, selection,
 /// retraction, basis declaration, price observation or fee naming one of those, and every fact
 /// those name, closed under both. A retraction counts whenever it was written; one naming only a fact folded
 /// before the cut has nothing left to change. The reference for what `ledger` sends; sending more
@@ -346,6 +353,7 @@ pub fn facts_to_resume<'a>(
                         | Body::PeriodClose { .. }
                         | Body::Dismiss { .. }
                         | Body::AssetInfo { .. }
+                        | Body::AssetAlias { .. }
                         | Body::AccountInfo { .. }
                 )
         })

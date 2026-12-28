@@ -8,6 +8,7 @@
 //! (§10); the core validates the plan and applies it, computing every cost itself so quantity and
 //! cost are conserved by construction (§7.2); the result is rounded only at output (§16).
 
+mod alias;
 mod balance;
 mod checkpoint;
 mod close;
@@ -55,12 +56,15 @@ pub const NEUTRAL: &str = "neutral";
 /// Computes a book from facts. Input the engine can't fully understand is refused as a whole,
 /// with every problem found: no partial result is ever produced from it (§3.3).
 pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError>> {
+    let mut rewritten = Vec::new();
     let Valid {
         facts,
         held,
         review,
         scales,
-    } = validate(request)?;
+        aliases,
+        currency,
+    } = validate(request, &mut rewritten)?;
     let carried: BTreeMap<&FactId, &Timestamp> = review
         .status
         .iter()
@@ -76,7 +80,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     let mut state = plan::State {
         book_method: request.book.method,
         elections: BTreeMap::new(),
-        reporting_currency: request.book.reporting_currency.clone(),
+        reporting_currency: currency,
         scales: scales.clone(),
         holdings: BTreeMap::new(),
         blocked: BTreeSet::new(),
@@ -266,7 +270,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
             }
         }
     }
-    let checkpoint = checkpoint::snapshot(&state, &request.book, cut, next_seq, &used);
+    let checkpoint = checkpoint::snapshot(&state, &request.book, cut, next_seq, &used, &aliases);
     let folded = output::Folded {
         realizations,
         income,
@@ -275,7 +279,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         diagnostics,
         filing,
     };
-    Ok(output::result(&state, folded, checkpoint))
+    Ok(output::result(&state, folded, checkpoint, aliases))
 }
 
 /// The period an election takes effect from: a method's or a reporting currency's, or the one a
@@ -297,8 +301,13 @@ struct Valid<'a> {
     /// The facts a close holds (§13): in the fold only to raise `held_for_review`.
     held: BTreeMap<&'a FactId, &'a Fact>,
     review: close::Review<'a>,
-    /// Each asset's scale, from the counting `asset_info` facts not held (§5).
+    /// Each asset's scale, from the counting `asset_info` facts not held (§5). Aliased assets have
+    /// none: they're read as their targets.
     scales: BTreeMap<AssetId, u32>,
+    /// Each aliased asset and the asset it's read as (§5), from the counting aliases not held.
+    aliases: BTreeMap<AssetId, AssetId>,
+    /// The book's reporting currency, read through the aliases.
+    currency: AssetId,
 }
 
 /// Checks what the fold relies on: a known regime, unique fact IDs, retractions that resolve, and
@@ -307,7 +316,11 @@ struct Valid<'a> {
 /// currency, a filing book) and closes naming fiscal periods, one of each per target and time,
 /// and, once a period is closed, every fact's `recorded_at`.
 /// Returns the facts that count, without the retractions: a withdrawn fact is never read again.
-fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
+/// A fact naming an aliased asset is returned as read through the aliases, kept in `rewritten`.
+fn validate<'a>(
+    request: &'a ComputeRequest,
+    rewritten: &'a mut Vec<Fact>,
+) -> Result<Valid<'a>, Vec<InputError>> {
     let mut errors = Vec::new();
     let mut error = |at: Option<&FactId>, message: String| {
         errors.push(InputError {
@@ -362,12 +375,14 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
         .flat_map(|c| &c.assets)
         .map(|a| (a.asset.clone(), a.first_use.clone()))
         .collect();
+    let class = alias::components(all.values().copied().filter(|f| counted(&f.id)));
     let review = close::review(
         &all,
         counted,
         &request.recorded_at,
         &request.book.reporting_currency,
         &prior,
+        &class,
     );
     let late = |id: &FactId| matches!(review.of(id), close::Status::Held | close::Status::LeftOut);
     let retractions = if all
@@ -391,12 +406,42 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
     }
     let counts =
         |id: &FactId| !retractions.withdrawn.contains(id) && !retractions.cyclic.contains(id);
+    // The aliases in force, for the whole history (§5); a held one is computed as if absent.
+    let (aliases, refused) = alias::resolve(
+        all.values()
+            .copied()
+            .filter(|f| counts(&f.id) && !late(&f.id)),
+    );
+    for (id, why) in refused {
+        error(Some(id), why);
+    }
+    let read = |asset: &AssetId| aliases.get(asset).unwrap_or(asset).clone();
+    let currency = read(&request.book.reporting_currency);
+    // Every fact as the engine reads it, in input order: an aliased asset named is its target.
+    let at: Vec<Option<Fact>> = request
+        .facts
+        .iter()
+        .map(|f| alias::rewrite(f, &aliases))
+        .collect();
+    let named: Vec<bool> = at.iter().map(Option::is_some).collect();
+    rewritten.extend(at.into_iter().flatten());
+    let rewritten: &'a Vec<Fact> = rewritten;
+    let mut next = rewritten.iter();
+    let read_facts: Vec<(&'a Fact, bool)> = request
+        .facts
+        .iter()
+        .zip(named)
+        .map(|(f, n)| (if n { next.next().expect("one each") } else { f }, n))
+        .collect();
+    let all: BTreeMap<&'a FactId, &'a Fact> = read_facts.iter().map(|(f, _)| (&f.id, *f)).collect();
     // One info per asset and per account, for the whole history (§5, §6). A held one is computed
-    // as if absent: the one it would replace still counts, since its retraction is held too.
+    // as if absent: the one it would replace still counts, since its retraction is held too. An
+    // aliased asset's info is never read: it's read as its target.
     let mut scales = BTreeMap::new();
     let mut accounts = BTreeSet::new();
     for fact in all.values().filter(|f| counts(&f.id) && !late(&f.id)) {
         match &fact.body {
+            Body::AssetInfo { asset, .. } if aliases.contains_key(asset) => {}
             Body::AssetInfo { asset, scale, .. }
                 if scales.insert(asset.clone(), *scale).is_some() =>
             {
@@ -408,12 +453,20 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
             _ => {}
         }
     }
-    if !scales.contains_key(&request.book.reporting_currency) {
+    if !scales.contains_key(&currency) {
         error(None, "the reporting currency has no asset info".into());
     }
     if let Some(c) = &request.checkpoint {
         for a in &c.assets {
-            match scales.get(&a.asset) {
+            // A checkpoint is folded under its aliases: an asset read as another since can't
+            // resume from it.
+            if a.alias_of.as_ref().unwrap_or(&a.asset) != &read(&a.asset) {
+                error(
+                    None,
+                    format!("the checkpoint holds {} under another alias", a.asset),
+                );
+            }
+            match scales.get(&read(&a.asset)) {
                 None => error(
                     None,
                     format!("the checkpoint holds unknown asset {}", a.asset),
@@ -432,10 +485,16 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
         }
     }
     let mut closed = BTreeSet::new();
-    for fact in &request.facts {
+    for &(fact, aliased) in &read_facts {
         if !counts(&fact.id) {
             continue;
         }
+        // A fact that names one asset twice only once aliases are applied says so.
+        let once = if aliased {
+            " once aliases are applied"
+        } else {
+            ""
+        };
         let mut check = |asset: &AssetId, qty: Option<&Decimal>| match scales.get(asset) {
             None => error(Some(&fact.id), format!("unknown asset {asset}")),
             Some(&scale) => {
@@ -465,7 +524,7 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
                 if x.kind != ExchangeKind::Trade && x.give.asset == x.get.asset {
                     error(
                         Some(&fact.id),
-                        "a wrap or migration must change the asset".into(),
+                        format!("a wrap or migration must change the asset{once}"),
                     );
                 }
             }
@@ -508,13 +567,13 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
                 if assets.len() != issued.len() {
                     error(
                         Some(&fact.id),
-                        "a reorganization issues each asset once".into(),
+                        format!("a reorganization issues each asset once{once}"),
                     );
                 }
                 if cash.as_ref().is_some_and(|c| &c.asset == from) {
                     error(
                         Some(&fact.id),
-                        "cash must be another asset than the one reorganized".into(),
+                        format!("cash must be another asset than the one reorganized{once}"),
                     );
                 }
                 // The basis is divided exactly, or not at all (§9.7).
@@ -539,6 +598,8 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
                 }
             }
             Body::FilingElection { .. } | Body::AssetInfo { .. } | Body::AccountInfo { .. } => {}
+            // The asset aliased needs no scale; its target does.
+            Body::AssetAlias { alias_of, .. } => check(&read(alias_of), None),
             Body::OpeningBalance {
                 asset,
                 qty,
@@ -578,7 +639,10 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
                 check(quote, None);
                 // A price of an asset in itself has no meaning.
                 if asset == quote {
-                    error(Some(&fact.id), "a price must quote another asset".into());
+                    error(
+                        Some(&fact.id),
+                        format!("a price must quote another asset{once}"),
+                    );
                 }
             }
             Body::Retract { fact: target, .. } | Body::Dismiss { fact: target, .. } => {
@@ -670,6 +734,7 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
                 Body::Retract { .. }
                     | Body::Dismiss { .. }
                     | Body::AssetInfo { .. }
+                    | Body::AssetAlias { .. }
                     | Body::AccountInfo { .. }
             ) => {}
             _ => {
@@ -682,5 +747,7 @@ fn validate(request: &ComputeRequest) -> Result<Valid<'_>, Vec<InputError>> {
         held,
         review,
         scales,
+        aliases,
+        currency,
     })
 }

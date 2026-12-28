@@ -1,0 +1,345 @@
+{
+  "description": "An alias holds for the whole history, so one recorded after a close is held when either asset was used before the closed period's end, and the two stay apart; one whose assets are both first used after that end changes nothing closed and applies.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "facts": [
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-USD",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "USD",
+      "scale": "2"
+    },
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-BTC",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "BTC",
+      "scale": "8"
+    },
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-XBT",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "XBT",
+      "scale": "8"
+    },
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-TOK-A",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "TOK-A",
+      "scale": "0"
+    },
+    {
+      "schema_version": "period_definition/1",
+      "id": "p1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "user",
+      "start": "2026-01-01T00:00:00.000000Z",
+      "end": "2026-02-01T00:00:00.000000Z",
+      "kind": "fiscal"
+    },
+    {
+      "schema_version": "period_close/1",
+      "id": "c1",
+      "occurred_at": "2026-02-02T00:00:00.000000Z",
+      "source": "user",
+      "period": "p1"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f0",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "1000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f1",
+      "occurred_at": "2026-01-10T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "XBT",
+        "qty": "0.01"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-02-10T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "BTC",
+        "qty": "0.004"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "50.00"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-02-11T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "30.00"
+      },
+      "get": {
+        "asset": "TOK-A",
+        "qty": "3"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "asset_alias/1",
+      "id": "a1",
+      "occurred_at": "2026-02-15T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "XBT",
+      "alias_of": "BTC"
+    },
+    {
+      "schema_version": "asset_alias/1",
+      "id": "a2",
+      "occurred_at": "2026-02-20T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "TOK-B",
+      "alias_of": "TOK-A"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f4",
+      "occurred_at": "2026-02-21T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "TOK-B",
+        "qty": "1"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "15.00"
+      },
+      "kind": "trade"
+    }
+  ],
+  "recorded_at": {
+    "asset-USD": "2026-01-01T00:00:00.000000Z",
+    "asset-BTC": "2026-01-01T00:00:00.000000Z",
+    "asset-XBT": "2026-01-01T00:00:00.000000Z",
+    "asset-TOK-A": "2026-01-01T00:00:00.000000Z",
+    "p1": "2026-01-01T00:00:00.000000Z",
+    "c1": "2026-02-02T00:00:00.000000Z",
+    "f0": "2026-01-01T00:00:00.000000Z",
+    "f1": "2026-01-10T00:00:00.000000Z",
+    "f2": "2026-02-10T00:00:00.000000Z",
+    "f3": "2026-02-11T00:00:00.000000Z",
+    "a1": "2026-02-15T00:00:00.000000Z",
+    "a2": "2026-02-20T00:00:00.000000Z",
+    "f4": "2026-02-21T00:00:00.000000Z"
+  },
+  "expected": {
+    "realizations": [
+      {
+        "event": "f1",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "BTC"
+        },
+        "currency": "USD",
+        "qty": "0.00400000",
+        "proceeds": "50.00",
+        "edges": [
+          {
+            "node": {
+              "shortfall": "f2"
+            },
+            "qty": "0.00400000"
+          }
+        ],
+        "flags": [
+          "incomplete"
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "30.00",
+        "proceeds": "30.00",
+        "basis": "30.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f0",
+              "event": "f1"
+            },
+            "qty": "30.00",
+            "cost": "30.00"
+          }
+        ]
+      },
+      {
+        "event": "f4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "TOK-A"
+        },
+        "currency": "USD",
+        "qty": "1",
+        "proceeds": "15.00",
+        "basis": "10.00",
+        "gain": "5.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f3"
+            },
+            "qty": "1",
+            "cost": "10.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f3",
+          "event": "f4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "TOK-A"
+        },
+        "currency": "USD",
+        "qty": "2",
+        "cost": "20.00",
+        "acquired_at": "2026-02-11T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f0",
+          "event": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "870.00",
+        "cost": "870.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "50.00",
+        "cost": "50.00",
+        "acquired_at": "2026-02-10T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "15.00",
+        "cost": "15.00",
+        "acquired_at": "2026-02-21T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "XBT"
+        },
+        "currency": "USD",
+        "qty": "0.01000000",
+        "cost": "100.00",
+        "acquired_at": "2026-01-10T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [
+      {
+        "kind": "shortfall",
+        "severity": "error",
+        "at": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "BTC"
+        },
+        "qty": "0.00400000"
+      },
+      {
+        "kind": "held_for_review",
+        "severity": "warning",
+        "at": "a1"
+      }
+    ],
+    "aliases": [
+      {
+        "asset": "TOK-B",
+        "alias_of": "TOK-A"
+      }
+    ]
+  }
+}

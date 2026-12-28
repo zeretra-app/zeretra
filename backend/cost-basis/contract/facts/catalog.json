@@ -25,6 +25,7 @@
     "adjustment/1": { "schema": "adjustment/1.schema.json", "arrives": "0.1.0" },
     "balance_snapshot/1": { "schema": "balance_snapshot/1.schema.json", "arrives": "0.1.0" },
     "asset_info/1": { "schema": "asset_info/1.schema.json", "arrives": "0.1.0" },
-    "account_info/1": { "schema": "account_info/1.schema.json", "arrives": "0.1.0" }
+    "account_info/1": { "schema": "account_info/1.schema.json", "arrives": "0.1.0" },
+    "asset_alias/1": { "schema": "asset_alias/1.schema.json", "arrives": "0.1.0" }
   }
 }

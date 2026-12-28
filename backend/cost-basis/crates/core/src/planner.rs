@@ -240,7 +240,7 @@ pub(crate) fn plan(state: &State, ctx: &Ctx<'_>, fact: &Fact) -> Plan {
         Body::PeriodClose { .. } => unreachable!("the core folds closes itself"),
         Body::Dismiss { .. } => unreachable!("dismissals are resolved before the fold"),
         Body::BalanceSnapshot { .. } => unreachable!("the core compares snapshots itself"),
-        Body::AssetInfo { .. } | Body::AccountInfo { .. } => {
+        Body::AssetInfo { .. } | Body::AssetAlias { .. } | Body::AccountInfo { .. } => {
             unreachable!("infos are read before the fold")
         }
     }

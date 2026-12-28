@@ -54,6 +54,9 @@ pub struct Expected {
     /// The periods the book files (absent: none).
     #[serde(default)]
     pub filing: Vec<serde_json::Value>,
+    /// The aliases applied (absent: none).
+    #[serde(default)]
+    pub aliases: Vec<serde_json::Value>,
 }
 
 /// Every JSON file under `dir`, sorted by path so runs are deterministic.

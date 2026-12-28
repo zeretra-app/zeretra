@@ -25,6 +25,7 @@ pub(crate) fn result(
     state: &State,
     folded: Folded,
     checkpoint: crate::checkpoint::Checkpoint,
+    aliases: std::collections::BTreeMap<AssetId, AssetId>,
 ) -> ComputeResult {
     let Folded {
         realizations: raws,
@@ -161,6 +162,7 @@ pub(crate) fn result(
         diagnostics,
         filing,
         scales: state.scales.clone(),
+        aliases,
         checkpoint,
     }
 }
