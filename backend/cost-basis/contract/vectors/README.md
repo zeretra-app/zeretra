@@ -17,6 +17,7 @@ One JSON file per case, grouped by topic (`fifo/`, `avg/`, `transfers/`, ...):
 | `book` | `method` (`fifo`, `lifo`, `hifo`, `avg`, `spec_id`), `reporting_currency`, `regime` (`neutral`) |
 | `facts` | the input facts, valid against the fact schemas, in any order (the engine orders them) |
 | `recorded_at` | when present, each fact's `recorded_at` by fact ID: record metadata, beside the facts, never in them. Needed for every fact when a period is closed (spec §13) |
+| `known_as_of` | when present, the book as known then (spec §13): only facts recorded by then count, and every fact needs its `recorded_at` |
 | `expected` | `realizations`, `income`, `expenses`, `open`, `diagnostics` and, when any, `reconciliation`, `filing` and `aliases`, as below; `graph` when the case checks the graph (spec §7.4) |
 
 `book.method` and `book.reporting_currency` are the method and currency before any `method_election` or
@@ -29,7 +30,7 @@ One JSON file per case, grouped by topic (`fifo/`, `avg/`, `transfers/`, ...):
 written at their asset's scale (`"9000.00000000"` for a scale of 8), money at its currency's scale:
 every entry with money names its `currency`, the reporting currency in force at its event (for `open`, at
 the end; spec §10.1). Money is rounded (spec §16); when the exact value differs, it's given beside it as
-`<name>_exact`: a decimal if it terminates, otherwise a reduced fraction (`"100/3"`). An unknown value
+`<name>_exact`: a decimal if it terminates, otherwise a reduced fraction (`"250000/31"`; a share of a cost always terminates, spec §5). An unknown value
 is omitted.
 
 | List | Each entry | Order |

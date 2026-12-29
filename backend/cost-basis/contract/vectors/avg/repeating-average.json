@@ -1,5 +1,5 @@
 {
-  "description": "AVG keeps C and Q exact: a repeating average is never stored rounded, and the exact value is given beside the rounded one.",
+  "description": "AVG divides a repeating average at 18 decimals (\u00a75): the sale takes 100/3 rounded half to even to 18 decimals, and the pool keeps exactly the rest; the exact value is given beside the rounded one.",
   "book": {
     "method": "avg",
     "reporting_currency": "USD",
@@ -95,14 +95,14 @@
         "qty": "1",
         "proceeds": "50.00",
         "basis": "33.33",
-        "basis_exact": "100/3",
+        "basis_exact": "33.333333333333333333",
         "gain": "16.67",
         "edges": [
           {
             "pool": "f1",
             "qty": "1",
             "cost": "33.33",
-            "cost_exact": "100/3"
+            "cost_exact": "33.333333333333333333"
           }
         ]
       }
@@ -129,7 +129,7 @@
         "currency": "USD",
         "qty": "2",
         "cost": "66.67",
-        "cost_exact": "200/3"
+        "cost_exact": "66.666666666666666667"
       }
     ],
     "diagnostics": []

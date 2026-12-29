@@ -340,8 +340,8 @@ fn reporting_value(state: &State, qty: &BigInt) -> BigRational {
 
 /// What spending `qty` from `scope` consumes, by the book's method, or `None` if the scope is
 /// blocked. Quantity beyond what's open becomes a shortfall part, with a diagnostic.
-fn pick(
-    state: &State,
+fn pick<'s>(
+    state: &'s State,
     ctx: &Ctx<'_>,
     scope: &Scope,
     qty: &BigInt,
@@ -355,13 +355,24 @@ fn pick(
     let mut left = qty.clone();
     match state.holdings.get(scope) {
         Some(Holdings::Lots(lots)) => {
-            let mut order: Vec<(&Lot, BigInt)> = lots.iter().map(|l| (l, l.qty.clone())).collect();
-            match state.method_of(scope) {
-                Method::Fifo => order.sort_by(|a, b| a.0.fifo_key().cmp(&b.0.fifo_key())),
-                Method::Lifo => order.sort_by(|a, b| b.0.fifo_key().cmp(&a.0.fifo_key())),
+            // The lots a spend takes, in its method's order: only as many as it needs.
+            let enough = |order: &mut dyn Iterator<Item = &'s Lot>| {
+                let mut need = qty.clone();
+                let mut taken: Vec<(&Lot, BigInt)> = Vec::new();
+                for lot in order {
+                    if !need.is_positive() {
+                        break;
+                    }
+                    need -= &lot.qty;
+                    taken.push((lot, lot.qty.clone()));
+                }
+                taken
+            };
+            let order: Vec<(&Lot, BigInt)> = match state.method_of(scope) {
+                Method::Fifo => enough(&mut lots.fifo()),
+                Method::Lifo => enough(&mut lots.fifo().rev()),
                 Method::Hifo => {
-                    let open: BigInt = lots.iter().map(|l| &l.qty).sum();
-                    if qty < &open && lots.iter().any(|l| l.cost.is_none()) {
+                    if qty < lots.qty() && lots.any_unknown() {
                         // Which nodes HIFO takes depends on a cost nobody knows (§11).
                         plan.block.push(scope.clone());
                         plan.diagnostics.push(diagnostic(
@@ -372,18 +383,14 @@ fn pick(
                         ));
                         return None;
                     }
-                    let unit = |l: &crate::plan::Lot| {
-                        l.cost
-                            .as_ref()
-                            .map(|c| c / BigRational::from_integer(l.qty.clone()))
-                    };
-                    order.sort_by(|(a, _), (b, _)| {
-                        (Reverse(unit(a)), a.fifo_key()).cmp(&(Reverse(unit(b)), b.fifo_key()))
-                    });
+                    enough(&mut lots.hifo())
                 }
-                Method::SpecId => order = spec_id(state, ctx, scope, qty, fact, plan, order)?,
+                Method::SpecId => {
+                    let all = lots.fifo().map(|l| (l, l.qty.clone())).collect();
+                    spec_id(state, ctx, scope, qty, fact, plan, all)?
+                }
                 Method::Avg => unreachable!("AVG scopes hold a pool"),
-            }
+            };
             for (lot, limit) in order {
                 if left.is_zero() {
                     break;
@@ -400,7 +407,7 @@ fn pick(
         }
         Some(Holdings::Pool(pool)) => {
             // Cost is the average; which origins leave is FIFO tracking (§8.1).
-            for part in &pool.parts {
+            for part in pool.parts.iter() {
                 if left.is_zero() {
                     break;
                 }
@@ -449,9 +456,9 @@ fn spec_id<'l>(
     qty: &BigInt,
     fact: &Fact,
     plan: &mut Plan,
-    mut order: Vec<(&'l Lot, BigInt)>,
+    order: Vec<(&'l Lot, BigInt)>,
 ) -> Option<Vec<(&'l Lot, BigInt)>> {
-    order.sort_by(|a, b| a.0.fifo_key().cmp(&b.0.fifo_key()));
+    // `order` comes in FIFO's order.
     let open: BigInt = order.iter().map(|(l, _)| &l.qty).sum();
     let taken = qty.min(&open).clone();
     let origins: BTreeSet<&Origin> = order.iter().map(|(l, _)| &l.id.origin).collect();
@@ -1120,7 +1127,7 @@ pub(crate) fn issue(state: &State, from: &AssetId, held: &BigInt, o: &Issued) ->
 /// What `scope` holds.
 fn held(state: &State, scope: &Scope) -> BigInt {
     match state.holdings.get(scope) {
-        Some(Holdings::Lots(lots)) => lots.iter().map(|l| &l.qty).sum(),
+        Some(Holdings::Lots(lots)) => lots.qty().clone(),
         Some(Holdings::Pool(pool)) => pool.qty.clone(),
         None => BigInt::zero(),
     }

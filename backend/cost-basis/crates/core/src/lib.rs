@@ -279,7 +279,9 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
             }
         }
     }
-    let checkpoint = checkpoint::snapshot(&state, &request.book, cut, next_seq, &used, &aliases);
+    let mut checkpoint =
+        checkpoint::snapshot(&state, &request.book, cut, next_seq, &used, &aliases);
+    checkpoint.known_as_of = request.known_as_of.clone();
     let folded = output::Folded {
         realizations,
         income,
@@ -353,9 +355,31 @@ fn validate<'a>(
         {
             error(None, "as_of is before the checkpoint's cut".into());
         }
+        // It holds only what was known by its own `known_as_of`: under another, facts before its
+        // cut would count differently.
+        if c.known_as_of != request.known_as_of {
+            error(None, "the checkpoint is from another known_as_of".into());
+        }
+    }
+    // As known then (§13): a fact recorded later is left out, exactly as if it weren't sent, so
+    // its retraction, close or alias recorded later doesn't count either.
+    let mut input: Vec<&'a Fact> = Vec::new();
+    for fact in &request.facts {
+        match (&request.known_as_of, request.recorded_at.get(&fact.id)) {
+            (None, _) => input.push(fact),
+            (Some(_), None) => error(
+                Some(&fact.id),
+                "no recorded_at, and known_as_of is given".into(),
+            ),
+            (Some(known), Some(at)) => {
+                if at <= known {
+                    input.push(fact);
+                }
+            }
+        }
     }
     let mut all = BTreeMap::new();
-    for fact in &request.facts {
+    for &fact in &input {
         if all.insert(&fact.id, fact).is_some() {
             error(Some(&fact.id), "duplicate fact ID".into());
         }
@@ -369,8 +393,8 @@ fn validate<'a>(
         counted(&f.id)
             && matches!(&f.body, Body::PeriodClose { period } if all.contains_key(period) && counted(period))
     });
-    if closing {
-        for fact in &request.facts {
+    if closing && request.known_as_of.is_none() {
+        for fact in &input {
             if !request.recorded_at.contains_key(&fact.id) {
                 error(
                     Some(&fact.id),
@@ -428,18 +452,14 @@ fn validate<'a>(
     let read = |asset: &AssetId| aliases.get(asset).unwrap_or(asset).clone();
     let currency = read(&request.book.reporting_currency);
     // Every fact as the engine reads it, in input order: an aliased asset named is its target.
-    let at: Vec<Option<Fact>> = request
-        .facts
-        .iter()
-        .map(|f| alias::rewrite(f, &aliases))
-        .collect();
+    let at: Vec<Option<Fact>> = input.iter().map(|f| alias::rewrite(f, &aliases)).collect();
     let named: Vec<bool> = at.iter().map(Option::is_some).collect();
     rewritten.extend(at.into_iter().flatten());
     let rewritten: &'a Vec<Fact> = rewritten;
     let mut next = rewritten.iter();
-    let read_facts: Vec<(&'a Fact, bool)> = request
-        .facts
+    let read_facts: Vec<(&'a Fact, bool)> = input
         .iter()
+        .copied()
         .zip(named)
         .map(|(f, n)| (if n { next.next().expect("one each") } else { f }, n))
         .collect();

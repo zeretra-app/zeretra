@@ -542,6 +542,7 @@ fn request(method: Method, mut facts: Vec<Fact>) -> ComputeRequest {
         as_of: None,
         checkpoint: None,
         recorded_at: BTreeMap::new(),
+        known_as_of: None,
         output: Output::Full,
     }
 }
@@ -923,7 +924,8 @@ struct Closed {
     facts: Vec<Fact>,
     recorded: BTreeMap<FactId, Timestamp>,
     /// The model's held facts: recorded late, and changing something before `end`: their own
-    /// time or a named fact's (a link's sides, a joined fee's event) is before it.
+    /// time or a named fact's (a link's sides, a joined fee's event) is before it, or, for an
+    /// event, the time of a reference naming it or of what else that names (§13).
     late: BTreeSet<FactId>,
     period: Fact,
     dismissals: Vec<Fact>,
@@ -939,10 +941,53 @@ fn closed(base: &[Fact], end: usize, late: &[bool], dismissed: &[bool], reopen: 
         .filter(|f| matches!(f.body, Body::Exchange(_) | Body::TransferOut(_)))
         .map(|f| &f.id)
         .collect();
+    // An event changes what the books say at every reference naming it, and at what else that
+    // names: a link's other side is left tracking without it.
+    let mut named_by: BTreeMap<&FactId, Vec<&Timestamp>> = BTreeMap::new();
+    for f in base {
+        let refs: Vec<&FactId> = match &f.body {
+            Body::TransferLink { out, into } => vec![out, into],
+            Body::Fee {
+                for_event: Some(e), ..
+            } => vec![e],
+            Body::LotSelect { spend, .. } => vec![spend],
+            Body::BasisDeclaration { intake, .. } => vec![intake],
+            Body::PriceObservation {
+                for_event: Some(e), ..
+            } => vec![e],
+            _ => Vec::new(),
+        };
+        for &r in &refs {
+            let times = named_by.entry(r).or_default();
+            times.push(&f.occurred_at);
+            times.extend(refs.iter().filter_map(|o| time.get(o).copied()));
+        }
+    }
+    let is_event = |b: &Body| {
+        matches!(
+            b,
+            Body::Exchange(_)
+                | Body::TransferIn(_)
+                | Body::TransferOut(_)
+                | Body::OpeningBalance { .. }
+                | Body::Income { .. }
+                | Body::Fee { .. }
+                | Body::Expense { .. }
+                | Body::Slash { .. }
+                | Body::Rebase { .. }
+                | Body::Reorganization { .. }
+                | Body::Adjustment { .. }
+        )
+    };
     let mut recorded = BTreeMap::new();
     let mut held = BTreeSet::new();
     let mut dismissals = Vec::new();
     for (i, f) in base.iter().enumerate() {
+        let naming: Vec<&Timestamp> = if is_event(&f.body) {
+            named_by.get(&f.id).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let named: Vec<&FactId> = match &f.body {
             Body::TransferLink { out, into } => vec![out, into],
             Body::Fee {
@@ -954,6 +999,7 @@ fn closed(base: &[Fact], end: usize, late: &[bool], dismissed: &[bool], reopen: 
             .into_iter()
             .filter_map(|n| time.get(n).copied())
             .chain([&f.occurred_at])
+            .chain(naming)
             .min()
             .expect("its own time");
         let is_late = flag(late, i);
@@ -1347,6 +1393,18 @@ fn in_pieces_with(
     cuts: &[Timestamp],
     minimal: bool,
 ) -> ComputeResult {
+    in_pieces_known(method, facts, recorded, cuts, minimal, None)
+}
+
+/// `in_pieces_with`, every piece as known at `known` (§13).
+fn in_pieces_known(
+    method: Method,
+    facts: &[Fact],
+    recorded: &BTreeMap<FactId, Timestamp>,
+    cuts: &[Timestamp],
+    minimal: bool,
+    known: Option<Timestamp>,
+) -> ComputeResult {
     let mut checkpoint = None;
     let mut realizations = Vec::new();
     let mut income = Vec::new();
@@ -1368,6 +1426,7 @@ fn in_pieces_with(
         req.as_of = as_of;
         req.checkpoint = checkpoint.take();
         req.recorded_at = with_infos(recorded.clone());
+        req.known_as_of = known.clone();
         let piece = compute(&req).expect("resumable");
         realizations.extend(piece.realizations.iter().cloned());
         income.extend(piece.income.iter().cloned());
@@ -1989,7 +2048,8 @@ proptest! {
     /// A reorganization divides exactly (§9.7): each account's XYZ is replaced by floor(Q ×
     /// ratio) of each output, the cash is realized against what it pays, and every cost is
     /// conserved: the outputs' new cost plus the realized basis is exactly the XYZ cost before;
-    /// when every part issues something, each takes exactly its fraction. Without fractions every
+    /// when every part issues something, each takes its fraction, to 18 decimals per slice (§5).
+    /// Without fractions every
     /// output's cost and the realized basis are unknown.
     #[test]
     fn a_reorganization_divides_exactly(
@@ -2081,9 +2141,26 @@ proptest! {
             }
             prop_assert_eq!(&new_xyz + &new_abc + &basis, old.clone());
             if [&to_xyz, &to_abc, &cash].iter().all(|q| **q != BigInt::from(0)) {
-                prop_assert_eq!(new_xyz, &old * &fractions[0]);
-                prop_assert_eq!(new_abc, &old * &fractions[1]);
-                prop_assert_eq!(basis, &old * &fractions[2]);
+                // Each slice spent (a lot, or a pool's origin) is kept to 18 decimals, then
+                // divided by the fractions, the last part taking what's left (§5): each part is
+                // its fraction within 1.5·10^-18 per slice.
+                let slices = before.checkpoint.lots.iter().filter(|l| l.scope == x).count()
+                    + before
+                        .checkpoint
+                        .pools
+                        .iter()
+                        .filter(|p| p.scope == x)
+                        .map(|p| p.parts.len())
+                        .sum::<usize>();
+                let within = BigRational::new(BigInt::from(3 * slices), BigInt::from(2) * BigInt::from(10).pow(18));
+                for (got, f) in [(new_xyz, &fractions[0]), (new_abc, &fractions[1]), (basis, &fractions[2])] {
+                    let off = got - &old * f;
+                    if *f == zero {
+                        prop_assert_eq!(off, zero.clone()); // a part of weight 0 costs exactly 0
+                    } else {
+                        prop_assert!(num_traits::Signed::abs(&off) <= within, "{} off its fraction", off);
+                    }
+                }
             }
         }
     }
@@ -4287,4 +4364,206 @@ fn observation_of(asset: &AssetId, quote: &AssetId) -> Fact {
             for_event: None,
         },
     }
+}
+
+/// A history as `closed` gives it, with retraction chains among its facts and elections,
+/// recorded on time or late like any fact, but never before what they name: `ledger` records an
+/// election only of a period it holds, and a retraction only of a fact it holds.
+fn known_history(
+    ops: &[Op],
+    elections: Vec<Fact>,
+    picks: &[(prop::sample::Index, usize, usize)],
+    end: usize,
+    late: &[bool],
+    dismissed: &[bool],
+    reopen: bool,
+) -> Closed {
+    let mut base = facts(ops);
+    base.extend(elections);
+    let (retracts, _) = retractions(&base, picks);
+    base.extend(retracts);
+    let mut c = closed(&base, end, late, dismissed, reopen);
+    // In fact order, so a chain's retractions follow what they name.
+    for f in &base {
+        let named = match &f.body {
+            Body::Retract { fact, .. } => fact,
+            Body::MethodElection { from_period, .. } => from_period,
+            _ => continue,
+        };
+        let after = c.recorded[named].clone();
+        let own = c.recorded.get_mut(&f.id).expect("recorded");
+        if *own < after {
+            *own = after;
+        }
+    }
+    c
+}
+
+/// A time to know the books at: half the time exactly when something was recorded (`closed`
+/// records at 500, 1000, 1500, 2000 and 3000), so a fact recorded exactly then is tested.
+fn known_time() -> impl Strategy<Value = usize> {
+    prop_oneof![
+        prop::sample::select(vec![0usize, 500, 1000, 1500, 2000, 3000]),
+        0usize..3500,
+    ]
+}
+
+/// A result's checkpoint as made under `known`: everything else the same.
+fn as_known(mut r: ComputeResult, known: &Timestamp) -> ComputeResult {
+    r.checkpoint.known_as_of = Some(known.clone());
+    r
+}
+
+fn known_run(
+    method: Method,
+    c: &Closed,
+    known: Option<Timestamp>,
+    as_of: Option<Timestamp>,
+) -> ComputeResult {
+    let mut req = request(method, c.facts.clone());
+    req.recorded_at = with_infos(c.recorded.clone());
+    req.known_as_of = known;
+    req.as_of = as_of;
+    compute(&req).expect("generated input is valid")
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// The book as known at k is exactly the facts recorded by k, sent alone (§13): a close,
+    /// a dismissal or a retraction recorded later doesn't count, and what it would hold, carry
+    /// or withdraw counts as it did then.
+    #[test]
+    fn as_known_is_the_facts_recorded_by_then(
+        (ops, elections, picks) in history(None, true, true).prop_flat_map(|ops| {
+            let n = ops.len();
+            (Just(ops), elections(n, &METHODS), picks_of_retractions(n))
+        }),
+        method in method(),
+        end in 1usize..420,
+        late in prop::collection::vec(any::<bool>(), 130),
+        dismissed in prop::collection::vec(any::<bool>(), 130),
+        reopen in any::<bool>(),
+        known in known_time(),
+    ) {
+        let c = known_history(&ops, elections, &picks, end, &late, &dismissed, reopen);
+        let known = at(known);
+        let got = known_run(method, &c, Some(known.clone()), None);
+        let recorded = with_infos(c.recorded.clone());
+        let sent: Vec<Fact> = c
+            .facts
+            .iter()
+            .filter(|f| recorded[&f.id] <= known)
+            .cloned()
+            .collect();
+        let mut alone = request(method, sent);
+        alone.recorded_at = recorded;
+        let want = compute(&alone).expect("generated input is valid");
+        prop_assert_eq!(got, as_known(want, &known));
+    }
+
+    /// Closed books stay as they were closed whatever is learned later (§13): up to the
+    /// period's end, the book as known at any time after the close is the book as known at the
+    /// close, but for `held_for_review`, and for `overlapping_periods` at a period recorded
+    /// later (a period is never late: it changes no number, and its own error isn't hidden).
+    #[test]
+    fn closed_books_are_as_known_at_the_close(
+        (ops, elections, picks) in history(None, true, true).prop_flat_map(|ops| {
+            let n = ops.len();
+            (Just(ops), elections(n, &METHODS), picks_of_retractions(n))
+        }),
+        method in method(),
+        end in 1usize..420,
+        late in prop::collection::vec(any::<bool>(), 130),
+        dismissed in prop::collection::vec(any::<bool>(), 130),
+        known in 1000usize..3500,
+    ) {
+        let c = known_history(&ops, elections, &picks, end, &late, &dismissed, false);
+        let before = Some(at(end - 1));
+        let got = known_run(method, &c, Some(at(known)), before.clone());
+        let want = known_run(method, &c, Some(at(1000)), before);
+        prop_assert_eq!(got.realizations, want.realizations);
+        prop_assert_eq!(got.income, want.income);
+        prop_assert_eq!(got.expenses, want.expenses);
+        prop_assert_eq!(got.open, want.open);
+        let later = |d: &zeretra_cost_basis_core::Diagnostic| {
+            d.kind == DiagnosticKind::OverlappingPeriods && c.recorded[&d.at] > at(1000)
+        };
+        let rest = |d: Vec<zeretra_cost_basis_core::Diagnostic>| -> Vec<_> {
+            d.into_iter()
+                .filter(|d| d.kind != DiagnosticKind::HeldForReview && !later(d))
+                .collect()
+        };
+        prop_assert_eq!(rest(got.diagnostics), rest(want.diagnostics));
+    }
+
+    /// Resuming equals computing from zero as known at any time (§14.5), with closes, held,
+    /// carried and withdrawn facts, cut anywhere.
+    #[test]
+    fn resume_equals_full_as_known(
+        (ops, elections, picks) in history(None, true, true).prop_flat_map(|ops| {
+            let n = ops.len();
+            (Just(ops), elections(n, &METHODS), picks_of_retractions(n))
+        }),
+        method in method(),
+        end in 1usize..420,
+        late in prop::collection::vec(any::<bool>(), 130),
+        dismissed in prop::collection::vec(any::<bool>(), 130),
+        reopen in any::<bool>(),
+        known in known_time(),
+        cut_picks in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        minimal in any::<bool>(),
+    ) {
+        let c = known_history(&ops, elections, &picks, end, &late, &dismissed, reopen);
+        let known = Some(at(known));
+        let full = known_run(method, &c, known.clone(), None);
+        let pieces = in_pieces_known(
+            method, &c.facts, &c.recorded, &cuts(&ops, &cut_picks), minimal, known,
+        );
+        prop_assert_eq!(pieces, full);
+    }
+}
+
+/// A checkpoint holds only what was known by its own `known_as_of`, so it resumes under no
+/// other; and as known then, a fact with no `recorded_at` can't be judged.
+#[test]
+fn known_as_of_is_checked() {
+    let facts = infos();
+    let recorded: BTreeMap<FactId, Timestamp> =
+        facts.iter().map(|f| (f.id.clone(), at(5))).collect();
+    let made = |known: Option<Timestamp>| {
+        let mut req = request(Method::Fifo, facts.clone());
+        req.recorded_at = recorded.clone();
+        req.known_as_of = known;
+        compute(&req).expect("valid").checkpoint
+    };
+    let resume = |from: Checkpoint, known: Option<Timestamp>| {
+        let mut req = request(Method::Fifo, facts.clone());
+        req.recorded_at = recorded.clone();
+        req.known_as_of = known;
+        req.checkpoint = Some(from);
+        compute(&req)
+    };
+    let refused = |r: Result<ComputeResult, Vec<InputError>>| {
+        r.unwrap_err()
+            .iter()
+            .any(|e| e.message == "the checkpoint is from another known_as_of")
+    };
+    assert!(refused(resume(made(Some(at(10))), None)));
+    assert!(refused(resume(made(None), Some(at(10)))));
+    assert!(refused(resume(made(Some(at(10))), Some(at(11)))));
+    assert!(resume(made(Some(at(10))), Some(at(10))).is_ok());
+    let unrecorded = facts.last().expect("infos").id.clone();
+    let mut req = request(Method::Fifo, facts.clone());
+    req.recorded_at = recorded.clone();
+    req.recorded_at.remove(&unrecorded);
+    req.known_as_of = Some(at(10));
+    let errors = compute(&req).unwrap_err();
+    assert_eq!(
+        errors,
+        vec![InputError {
+            at: Some(unrecorded),
+            message: "no recorded_at, and known_as_of is given".into(),
+        }]
+    );
 }

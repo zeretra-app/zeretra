@@ -23,7 +23,7 @@ type Consumed<'a> =
 /// - every node is spent whole, exactly once: its flows are all at one event, their quantities add
 ///   up to its quantity and their exact costs to its cost, in its currency then (the latest
 ///   restatement before). A transit group realized at a change of reporting currency is restated
-///   in place, and spent once more when it arrives;
+///   in place, at every such change it waits through, and spent once more when it arrives;
 /// - a remainder's parent is the node whose flow made it; a pool state's parent is the state of
 ///   its scope spent at its event, if one was;
 /// - what flows into each realization is its edges (so its basis, when known);
@@ -131,7 +131,10 @@ pub fn verify(result: &ComputeResult) -> Result<(), Vec<String>> {
         };
         match events.as_slice() {
             [] | [_] => {}
-            [first, _] if matches!(node.holding, Holding::Transit { .. }) && in_place(first) => {}
+            // Realized in place at every switch to its currency it waits through (§10.1).
+            [before @ .., _]
+                if matches!(node.holding, Holding::Transit { .. })
+                    && before.iter().all(|e| in_place(e)) => {}
             _ => problems.push(format!("{key:?} is spent at several events: {events:?}")),
         }
         for e in &events {

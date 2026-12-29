@@ -1556,6 +1556,9 @@ pub fn checkpoint_to_json(c: &core::Checkpoint) -> Value {
     if let Some(cut) = &c.cut {
         out.insert("cut".into(), cut.as_str().into());
     }
+    if let Some(known) = &c.known_as_of {
+        out.insert("known_as_of".into(), known.as_str().into());
+    }
     out.insert("next_seq".into(), c.next_seq.to_string().into());
     let lots = c.lots.iter().map(|l| {
         let mut o = Map::new();
@@ -1781,6 +1784,10 @@ pub fn checkpoint_from_json(v: &Value) -> Result<core::Checkpoint, String> {
         cut: v
             .get("cut")
             .map(|c| Timestamp::parse(c.as_str().ok_or("cut isn't a string")?))
+            .transpose()?,
+        known_as_of: v
+            .get("known_as_of")
+            .map(|k| Timestamp::parse(k.as_str().ok_or("known_as_of isn't a string")?))
             .transpose()?,
         next_seq: count(v, "next_seq")?,
         lots,

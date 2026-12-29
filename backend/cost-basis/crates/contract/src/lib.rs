@@ -29,6 +29,10 @@ pub struct Case {
     /// when a period is closed.
     #[serde(default)]
     pub recorded_at: std::collections::BTreeMap<String, String>,
+    /// When present, the book as known then (spec §13): only facts recorded by then count.
+    /// Every fact then needs its `recorded_at`.
+    #[serde(default)]
+    pub known_as_of: Option<String>,
     pub expected: Expected,
 }
 

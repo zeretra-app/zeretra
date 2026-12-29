@@ -8,7 +8,7 @@
 
 use crate::fact::{AccountId, AssetId, ExpenseKind, FactId, IncomeKind, Timestamp};
 use crate::model::{Destination, Diagnostic, Holding, Method, NodeId, Origin, Scope};
-use crate::number::{Cost, add, share, units_value};
+use crate::number::{Cost, add, divide, units_value};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{Signed, Zero};
@@ -26,9 +26,118 @@ pub(crate) struct Lot {
 }
 
 impl Lot {
-    /// FIFO's order (§8): `acquired_at`, then origin, then fold position.
-    pub fn fifo_key(&self) -> (&Timestamp, &Origin, usize) {
-        (&self.acquired_at, &self.id.origin, self.seq)
+    /// FIFO's order (§8): `acquired_at`, then origin, then fold position, then node.
+    pub fn fifo_key(&self) -> FifoKey {
+        FifoKey(
+            self.acquired_at.clone(),
+            self.id.origin.clone(),
+            self.seq,
+            self.id.clone(),
+        )
+    }
+
+    /// Its cost per base unit, `None` when unknown: HIFO's order.
+    fn unit(&self) -> Cost {
+        self.cost
+            .as_ref()
+            .map(|c| c / BigRational::from_integer(self.qty.clone()))
+    }
+}
+
+/// A lot's place in FIFO's order: `acquired_at`, origin, fold position, then the node itself, so
+/// no two lots tie.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct FifoKey(Timestamp, Origin, usize, NodeId);
+
+/// A scope's open lots, indexed for every order a method reads them in: FIFO's (and so LIFO's),
+/// and HIFO's (highest unit cost first, then FIFO's; an unknown cost last). A spend reads only
+/// the lots it takes, so it costs the logarithm of what's open, not all of it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Lots {
+    by_fifo: BTreeMap<FifoKey, Lot>,
+    by_id: BTreeMap<NodeId, FifoKey>,
+    hifo: BTreeSet<(std::cmp::Reverse<Cost>, FifoKey)>,
+    qty: BigInt,
+    unknown: usize,
+}
+
+impl Lots {
+    pub fn is_empty(&self) -> bool {
+        self.by_fifo.is_empty()
+    }
+
+    pub fn get(&self, id: &NodeId) -> Option<&Lot> {
+        self.by_id.get(id).map(|k| &self.by_fifo[k])
+    }
+
+    pub fn contains(&self, id: &NodeId) -> bool {
+        self.by_id.contains_key(id)
+    }
+
+    pub fn insert(&mut self, lot: Lot) {
+        let key = lot.fifo_key();
+        self.qty += &lot.qty;
+        self.unknown += usize::from(lot.cost.is_none());
+        self.hifo
+            .insert((std::cmp::Reverse(lot.unit()), key.clone()));
+        self.by_id.insert(lot.id.clone(), key.clone());
+        let replaced = self.by_fifo.insert(key, lot);
+        debug_assert!(replaced.is_none(), "one lot per node");
+    }
+
+    pub fn remove(&mut self, id: &NodeId) -> Option<Lot> {
+        let key = self.by_id.remove(id)?;
+        let lot = self.by_fifo.remove(&key).expect("indexed");
+        self.qty -= &lot.qty;
+        self.unknown -= usize::from(lot.cost.is_none());
+        self.hifo.remove(&(std::cmp::Reverse(lot.unit()), key));
+        Some(lot)
+    }
+
+    /// In FIFO's order; reversed, LIFO's.
+    pub fn fifo(&self) -> impl DoubleEndedIterator<Item = &Lot> {
+        self.by_fifo.values()
+    }
+
+    /// In HIFO's order.
+    pub fn hifo(&self) -> impl Iterator<Item = &Lot> {
+        self.hifo.iter().map(|(_, k)| &self.by_fifo[k])
+    }
+
+    /// Everything open.
+    pub fn qty(&self) -> &BigInt {
+        &self.qty
+    }
+
+    /// Whether any lot's cost is unknown.
+    pub fn any_unknown(&self) -> bool {
+        self.unknown > 0
+    }
+
+    /// Every lot, in FIFO's order, leaving none.
+    pub fn take(&mut self) -> Vec<Lot> {
+        let lots = std::mem::take(&mut self.by_fifo).into_values().collect();
+        *self = Lots::default();
+        lots
+    }
+
+    /// Every lot's cost, changed by `f`.
+    pub fn restate(&mut self, f: impl Fn(&Cost) -> Cost) {
+        let lots = self.take();
+        for mut lot in lots {
+            lot.cost = f(&lot.cost);
+            self.insert(lot);
+        }
+    }
+}
+
+impl FromIterator<Lot> for Lots {
+    fn from_iter<I: IntoIterator<Item = Lot>>(lots: I) -> Self {
+        let mut out = Lots::default();
+        for lot in lots {
+            out.insert(lot);
+        }
+        out
     }
 }
 
@@ -44,7 +153,68 @@ pub(crate) struct Pool {
     pub qty: BigInt,
     pub cost: Cost,
     /// One per origin, in FIFO order.
-    pub parts: Vec<PoolPart>,
+    pub parts: Parts,
+}
+
+/// A pool's parts, one per origin, indexed in FIFO's order (`acquired_at`, origin, fold
+/// position) and by origin, so an intake or a spend costs the logarithm of how many it holds.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Parts {
+    by_order: BTreeMap<(Timestamp, Origin, usize), PoolPart>,
+    by_origin: BTreeMap<Origin, (Timestamp, Origin, usize)>,
+}
+
+impl Parts {
+    /// In FIFO's order.
+    pub fn iter(&self) -> impl Iterator<Item = &PoolPart> {
+        self.by_order.values()
+    }
+
+    pub fn get(&self, origin: &Origin) -> Option<&PoolPart> {
+        self.by_origin.get(origin).map(|k| &self.by_order[k])
+    }
+
+    /// Adds `qty` of `origin`, merging with the origin's part if it has one.
+    fn take_in(&mut self, origin: Origin, acquired_at: Timestamp, seq: usize, qty: BigInt) {
+        if let Some(key) = self.by_origin.get(&origin) {
+            let part = self.by_order.get_mut(key).expect("indexed");
+            debug_assert_eq!(part.acquired_at, acquired_at, "one origin, one date");
+            part.qty += qty;
+            return;
+        }
+        let key = (acquired_at.clone(), origin.clone(), seq);
+        self.by_origin.insert(origin.clone(), key.clone());
+        self.by_order.insert(
+            key,
+            PoolPart {
+                origin,
+                acquired_at,
+                seq,
+                qty,
+            },
+        );
+    }
+
+    /// Takes `qty` of `origin` out, dropping its part when nothing is left.
+    pub fn take_out(&mut self, origin: &Origin, qty: &BigInt) {
+        let key = self.by_origin.get(origin).expect("validated").clone();
+        let part = self.by_order.get_mut(&key).expect("indexed");
+        part.qty -= qty;
+        if part.qty.is_zero() {
+            self.by_order.remove(&key);
+            self.by_origin.remove(origin);
+        }
+    }
+}
+
+impl FromIterator<PoolPart> for Parts {
+    fn from_iter<I: IntoIterator<Item = PoolPart>>(parts: I) -> Self {
+        let mut out = Parts::default();
+        for p in parts {
+            out.take_in(p.origin, p.acquired_at, p.seq, p.qty);
+        }
+        out
+    }
 }
 
 /// The quantity of one origin in a pool.
@@ -60,26 +230,13 @@ pub(crate) struct PoolPart {
 impl Pool {
     /// Adds `qty` of `origin`, merging with the origin's part if it has one.
     pub fn take_in(&mut self, origin: Origin, acquired_at: Timestamp, seq: usize, qty: BigInt) {
-        if let Some(part) = self.parts.iter_mut().find(|p| p.origin == origin) {
-            debug_assert_eq!(part.acquired_at, acquired_at, "one origin, one date");
-            part.qty += qty;
-            return;
-        }
-        self.parts.push(PoolPart {
-            origin,
-            acquired_at,
-            seq,
-            qty,
-        });
-        self.parts.sort_by(|a, b| {
-            (&a.acquired_at, &a.origin, a.seq).cmp(&(&b.acquired_at, &b.origin, b.seq))
-        });
+        self.parts.take_in(origin, acquired_at, seq, qty);
     }
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum Holdings {
-    Lots(Vec<Lot>),
+    Lots(Lots),
     Pool(Pool),
 }
 
@@ -450,8 +607,7 @@ pub(crate) fn apply(
         let (edge, cost, whole) = match (&spend.from, holdings) {
             (Source::Node(id), Some(Holdings::Lots(lots))) => {
                 let lot = lots
-                    .iter()
-                    .find(|l| &l.id == id)
+                    .get(id)
                     .ok_or_else(|| format!("{id:?} isn't open in {:?}", spend.scope))?;
                 if total < lot.qty {
                     let rest = NodeId {
@@ -471,8 +627,7 @@ pub(crate) fn apply(
                     .ok_or_else(|| format!("the pool in {:?} is empty", spend.scope))?;
                 let part = pool
                     .parts
-                    .iter()
-                    .find(|p| &p.origin == origin)
+                    .get(origin)
                     .ok_or_else(|| format!("{origin:?} isn't in the pool in {:?}", spend.scope))?;
                 if total > part.qty {
                     return Err(format!("overspends {origin:?} in {:?}", spend.scope));
@@ -497,16 +652,39 @@ pub(crate) fn apply(
         if spend.from != Source::Shortfall && !spent.insert((&spend.scope, &spend.from)) {
             return Err(format!("spends {edge:?} twice"));
         }
-        let slice_costs = spend
-            .slices
-            .iter()
-            .map(|s| share(&cost, &s.qty, &whole))
-            .collect();
+        let slice_costs = divide(&cost, spend.slices.iter().map(|s| &s.qty), &whole);
         computed.push(Computed {
             edge,
             slice_costs,
             parts: Vec::new(),
         });
+    }
+    // An event may spend a pool as several origins: their slices are all parts of the pool's one
+    // whole, divided together, so the slice that empties it takes exactly what's left.
+    let pooled: BTreeSet<&Scope> = plan
+        .spends
+        .iter()
+        .filter(|s| matches!(s.from, Source::Pool(_)))
+        .map(|s| &s.scope)
+        .collect();
+    for scope in pooled {
+        let Some(Holdings::Pool(pool)) = state.holdings.get(scope) else {
+            continue;
+        };
+        let at: Vec<usize> = (0..plan.spends.len())
+            .filter(|&i| {
+                &plan.spends[i].scope == scope && matches!(plan.spends[i].from, Source::Pool(_))
+            })
+            .collect();
+        let slices = at
+            .iter()
+            .flat_map(|&i| plan.spends[i].slices.iter().map(|s| &s.qty));
+        let mut costs = divide(&pool.cost, slices, &pool.qty).into_iter();
+        for &i in &at {
+            for c in computed[i].slice_costs.iter_mut() {
+                *c = costs.next().expect("one per slice");
+            }
+        }
     }
 
     // Route every consumed cost.
@@ -573,10 +751,8 @@ pub(crate) fn apply(
                     {
                         return Err("a Split route without weight, or nesting".into());
                     }
-                    parts
-                        .iter()
-                        .map(|(r, w)| (r, share(whole_cost, w, &total)))
-                        .collect()
+                    let costs = divide(whole_cost, parts.iter().map(|(_, w)| w), &total);
+                    parts.iter().map(|(r, _)| r).zip(costs).collect()
                 }
                 to => vec![(to, whole_cost.clone())],
             };
@@ -620,9 +796,9 @@ pub(crate) fn apply(
                         if weights.is_empty() || !total.is_positive() {
                             return Err("an Into route without weight".into());
                         }
-                        for (n, w) in weights {
+                        let costs = divide(cost, weights.iter().map(|(_, w)| w), &total);
+                        for ((n, _), part) in weights.iter().zip(costs) {
                             let c = create_costs.get_mut(*n).ok_or_else(bad)?;
-                            let part = share(cost, w, &total);
                             *c = add(c, &part);
                             parts.push((into_created(*n), part));
                         }
@@ -632,9 +808,9 @@ pub(crate) fn apply(
                         if weights.is_empty() || !total.is_positive() {
                             return Err("a Transit route without weight".into());
                         }
-                        for (g, w) in weights {
+                        let costs = divide(cost, weights.iter().map(|(_, w)| w), &total);
+                        for ((g, _), part) in weights.iter().zip(costs) {
                             let t = transit_costs.get_mut(*g).ok_or_else(bad)?;
-                            let part = share(cost, w, &total);
                             *t = add(t, &part);
                             if let Some(d) = in_transit(*g) {
                                 parts.push((d, part));
@@ -693,7 +869,7 @@ pub(crate) fn apply(
         if state.method_of(&create.scope) != Method::Avg {
             let clash = remainders.contains(&(&create.scope, create.id.clone()))
                 || matches!(state.holdings.get(&create.scope), Some(Holdings::Lots(lots))
-                    if lots.iter().any(|l| l.id == create.id));
+                    if lots.contains(&create.id));
             if clash {
                 return Err(format!(
                     "{:?} already exists in {:?}",
@@ -789,8 +965,7 @@ pub(crate) fn apply(
         }
         match (&spend.from, state.holdings.get_mut(&spend.scope)) {
             (Source::Node(id), Some(Holdings::Lots(lots))) => {
-                let at = lots.iter().position(|l| &l.id == id).expect("validated");
-                let lot = lots.remove(at);
+                let lot = lots.remove(id).expect("validated");
                 let rest_qty = &lot.qty - &consumed_qty;
                 if rest_qty.is_positive() {
                     let rest_cost = match (&lot.cost, &consumed_cost) {
@@ -828,7 +1003,7 @@ pub(crate) fn apply(
                             parent: Some(Holding::Node(lot.id.clone())),
                         });
                     }
-                    lots.push(Lot {
+                    lots.insert(Lot {
                         id: NodeId {
                             origin: lot.id.origin,
                             event: Some(event.clone()),
@@ -841,15 +1016,7 @@ pub(crate) fn apply(
                 }
             }
             (Source::Pool(origin), Some(Holdings::Pool(pool))) => {
-                let at = pool
-                    .parts
-                    .iter()
-                    .position(|p| &p.origin == origin)
-                    .expect("validated");
-                pool.parts[at].qty -= &consumed_qty;
-                if pool.parts[at].qty.is_zero() {
-                    pool.parts.remove(at);
-                }
+                pool.parts.take_out(origin, &consumed_qty);
                 pool.qty -= &consumed_qty;
                 pool.cost = match (&pool.cost, &consumed_cost) {
                     (Some(c), Some(used)) => Some(c - used),
@@ -923,7 +1090,7 @@ pub(crate) fn apply(
             .entry(create.scope.clone())
             .or_insert_with(|| empty(method));
         match holdings {
-            Holdings::Lots(lots) => lots.push(Lot {
+            Holdings::Lots(lots) => lots.insert(Lot {
                 id: create.id,
                 qty: create.qty,
                 cost,
@@ -1077,9 +1244,9 @@ pub(crate) fn empty(method: Method) -> Holdings {
             state: None,
             qty: BigInt::zero(),
             cost: Some(BigRational::zero()),
-            parts: Vec::new(),
+            parts: Parts::default(),
         }),
-        _ => Holdings::Lots(Vec::new()),
+        _ => Holdings::Lots(Lots::default()),
     }
 }
 
@@ -1115,13 +1282,12 @@ pub(crate) fn elect(
         let holdings = state.holdings.get_mut(&scope).expect("listed above");
         match (holdings, old == Method::Avg, new == Method::Avg) {
             (Holdings::Lots(lots), false, true) => {
-                let mut lots: Vec<Lot> = std::mem::take(lots);
-                lots.sort_by(|a, b| a.fifo_key().cmp(&b.fifo_key()));
+                let lots: Vec<Lot> = lots.take();
                 let mut pool = Pool {
                     state: None,
                     qty: BigInt::zero(),
                     cost: Some(BigRational::zero()),
-                    parts: Vec::new(),
+                    parts: Parts::default(),
                 };
                 let into = Destination::Holding {
                     scope: scope.clone(),
@@ -1164,16 +1330,18 @@ pub(crate) fn elect(
                 }
             }
             (Holdings::Pool(pool), true, false) => {
+                let costs = divide(&pool.cost, pool.parts.iter().map(|p| &p.qty), &pool.qty);
                 let lots = pool
                     .parts
                     .iter()
-                    .map(|p| Lot {
+                    .zip(costs)
+                    .map(|(p, cost)| Lot {
                         id: NodeId {
                             origin: p.origin.clone(),
                             event: Some(event.clone()),
                         },
                         qty: p.qty.clone(),
-                        cost: share(&pool.cost, &p.qty, &pool.qty),
+                        cost,
                         acquired_at: p.acquired_at.clone(),
                         seq: p.seq,
                     })
@@ -1211,7 +1379,9 @@ pub(crate) fn elect(
                             parent: None,
                         }));
                     }
-                    state.holdings.insert(scope, Holdings::Lots(lots));
+                    state
+                        .holdings
+                        .insert(scope, Holdings::Lots(lots.into_iter().collect()));
                 }
             }
             (_, false, false) | (_, true, true) => {}

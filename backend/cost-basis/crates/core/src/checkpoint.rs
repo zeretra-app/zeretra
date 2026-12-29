@@ -21,6 +21,9 @@ pub struct Checkpoint {
     pub currency: crate::fact::AssetId,
     /// `None` when nothing has been folded.
     pub cut: Option<Timestamp>,
+    /// The `known_as_of` it was made under (§13): it holds only facts recorded by then, so it
+    /// resumes only under the same one.
+    pub known_as_of: Option<Timestamp>,
     /// The next fold position (it breaks FIFO ties between nodes).
     pub next_seq: usize,
     /// Open nodes, by scope, then oldest first.
@@ -121,9 +124,7 @@ pub(crate) fn snapshot(
     for (scope, holdings) in &state.holdings {
         match holdings {
             Holdings::Lots(open) => {
-                let mut open: Vec<&Lot> = open.iter().collect();
-                open.sort_by(|a, b| a.fifo_key().cmp(&b.fifo_key()));
-                lots.extend(open.into_iter().map(|l| CheckpointLot {
+                lots.extend(open.fifo().map(|l| CheckpointLot {
                     scope: scope.clone(),
                     id: l.id.clone(),
                     qty: l.qty.clone(),
@@ -176,6 +177,7 @@ pub(crate) fn snapshot(
         book: book.clone(),
         currency: state.reporting_currency.clone(),
         cut,
+        known_as_of: None,
         next_seq,
         lots,
         pools,
@@ -220,9 +222,9 @@ pub(crate) fn restore(state: &mut State, checkpoint: &Checkpoint) {
     for l in &checkpoint.lots {
         let entry = holdings
             .entry(l.scope.clone())
-            .or_insert_with(|| Holdings::Lots(Vec::new()));
+            .or_insert_with(|| Holdings::Lots(Default::default()));
         if let Holdings::Lots(lots) = entry {
-            lots.push(Lot {
+            lots.insert(Lot {
                 id: l.id.clone(),
                 qty: l.qty.clone(),
                 cost: l.cost.clone(),

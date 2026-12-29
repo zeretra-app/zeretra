@@ -58,6 +58,19 @@ fn event(body: &Body) -> bool {
     )
 }
 
+/// The facts a reference names: its event, intake, spend or a link's sides.
+fn references(body: &Body) -> Vec<&FactId> {
+    match body {
+        Body::TransferLink { out, into } => vec![out, into],
+        Body::LotSelect { spend, .. } => vec![spend],
+        Body::BasisDeclaration { intake, .. } => vec![intake],
+        Body::PriceObservation { for_event, .. } | Body::Fee { for_event, .. } => {
+            for_event.iter().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// A counting close: its period's end, and when it was recorded.
 struct Close<'a> {
     end: &'a Timestamp,
@@ -79,6 +92,8 @@ struct Reviewer<'a, 'f> {
     first: BTreeMap<&'a AssetId, Option<Timestamp>>,
     recorded: &'a BTreeMap<FactId, Timestamp>,
     closes: Vec<Close<'a>>,
+    /// event → the counting references naming it.
+    naming: BTreeMap<&'a FactId, Vec<&'a FactId>>,
     /// fact → when the earliest counting dismissal of it was recorded.
     dismissed: BTreeMap<&'a FactId, &'a Timestamp>,
     status: BTreeMap<&'a FactId, Status>,
@@ -89,7 +104,10 @@ impl<'a> Reviewer<'a, '_> {
     /// The earliest time a fact changes the books (`None`: it changes no money). An event changes
     /// them from its time, a joined fee from its event's; a reference from the earliest of its own
     /// time and the folds of what it names (a carried target: where it's carried to); a retraction
-    /// from what withdrawing its target changes.
+    /// from what withdrawing its target changes. An event a reference names also changes what
+    /// the books say at the reference and the other facts it names (a link's other side: whether
+    /// it's left tracking), so it changes them from the earliest of their times too, whatever
+    /// their standing: no event's standing depends on another's.
     fn reach(&mut self, id: &'a FactId) -> Option<Timestamp> {
         let fact = self.facts[id];
         let earliest = |t: Option<Timestamp>, e: &mut Option<Timestamp>| {
@@ -142,6 +160,17 @@ impl<'a> Reviewer<'a, '_> {
             _ => Vec::new(),
         };
         let mut reach = Some(fact.occurred_at.clone());
+        if event(&fact.body) {
+            for &r in self.naming.get(id).into_iter().flatten() {
+                let reference = self.facts[r];
+                earliest(Some(reference.occurred_at.clone()), &mut reach);
+                for other in references(&reference.body) {
+                    if let Some(o) = self.facts.get(other) {
+                        earliest(Some(o.occurred_at.clone()), &mut reach);
+                    }
+                }
+            }
+        }
         for target in named {
             if let Some(t) = self.facts.get(target) {
                 let t = self.fold_point(&t.id);
@@ -248,7 +277,14 @@ impl<'a> Reviewer<'a, '_> {
             .iter()
             .filter(|c| c.at < dismissed)
             .map(|c| c.end);
-        let at = holding.into_iter().chain(after).max().expect("held by one");
+        // Never before its own time: an event late only through what names it is after the end.
+        let own = &self.facts[id].occurred_at;
+        let at = holding
+            .into_iter()
+            .chain(after)
+            .chain([own])
+            .max()
+            .expect("held by one");
         Status::Carried(at.clone())
     }
 }
@@ -335,6 +371,14 @@ pub(crate) fn review<'a>(
             _ => {}
         }
     }
+    let mut naming: BTreeMap<&FactId, Vec<&FactId>> = BTreeMap::new();
+    for fact in facts.values().filter(|f| counts(&f.id)) {
+        for target in references(&fact.body) {
+            if let Some(t) = facts.get(target) {
+                naming.entry(&t.id).or_default().push(&fact.id);
+            }
+        }
+    }
     let mut users: BTreeMap<&AssetId, Vec<&FactId>> = BTreeMap::new();
     let mut any = Vec::new();
     for &fact in facts.values().filter(|f| counts(&f.id)) {
@@ -387,6 +431,7 @@ pub(crate) fn review<'a>(
         first: BTreeMap::new(),
         recorded,
         closes,
+        naming,
         dismissed,
         status: BTreeMap::new(),
         visiting: BTreeSet::new(),

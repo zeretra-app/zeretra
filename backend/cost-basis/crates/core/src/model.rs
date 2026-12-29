@@ -49,6 +49,10 @@ pub struct ComputeRequest {
     /// When the system learned each fact (record metadata, §3). Needed for every fact once a
     /// period is closed (§13): a close holds what was recorded after it.
     pub recorded_at: BTreeMap<FactId, Timestamp>,
+    /// The book as known then (§13): only facts recorded at or before it count, as if the others
+    /// were never sent. Every fact then needs its `recorded_at`. A checkpoint resumes only under
+    /// the `known_as_of` it was made under.
+    pub known_as_of: Option<Timestamp>,
     /// Whether the result carries the graph (§7, §15).
     pub output: Output,
 }

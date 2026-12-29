@@ -146,13 +146,13 @@ pub(crate) fn switch(
                 if lots.is_empty() {
                     continue;
                 }
-                lots.sort_by(|a, b| a.fifo_key().cmp(&b.fifo_key()));
-                let edges: Vec<_> = lots
+                let all = lots.take();
+                let edges: Vec<_> = all
                     .iter()
                     .map(|l| (Holding::Node(l.id.clone()), l.qty.clone(), l.cost.clone()))
                     .collect();
                 let mut reopened: Vec<Lot> = Vec::new();
-                for lot in lots.drain(..) {
+                for lot in all {
                     match reopened.iter_mut().find(|r| r.id.origin == lot.id.origin) {
                         Some(r) => {
                             r.qty += lot.qty;
@@ -181,7 +181,7 @@ pub(crate) fn switch(
                         node(scope, holding, &r.qty, &r.cost, Some(r.acquired_at.clone()))
                     }));
                 }
-                *lots = reopened;
+                *lots = reopened.into_iter().collect();
                 out.realizations.push(realize(scope.clone(), edges));
             }
             Holdings::Pool(pool) if new => {
@@ -211,9 +211,9 @@ pub(crate) fn switch(
                 out.realizations.push(realize(scope.clone(), edges));
             }
             Holdings::Lots(lots) => {
-                for lot in lots {
-                    lot.cost = convert(&lot.cost);
-                    if record {
+                lots.restate(convert);
+                if record {
+                    for lot in lots.fifo() {
                         let holding = Holding::Node(lot.id.clone());
                         graph.restated.push(restate(scope, holding, &lot.cost));
                     }

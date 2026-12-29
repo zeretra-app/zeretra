@@ -72,6 +72,14 @@ fn recorded_at(
         .collect()
 }
 
+/// A case's `known_as_of`, as the engine takes it.
+fn known_as_of(case: &zeretra_cost_basis_contract::Case) -> Result<Option<Timestamp>, String> {
+    case.known_as_of
+        .as_deref()
+        .map(Timestamp::parse)
+        .transpose()
+}
+
 fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
     let facts = case
         .facts
@@ -90,10 +98,29 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         as_of: None,
         checkpoint: None,
         recorded_at: recorded_at(case)?,
+        known_as_of: known_as_of(case)?,
         output: Output::Full,
     };
     let result = compute(&request).map_err(|e| format!("input refused: {e:?}"))?;
     checked(&result)?;
+    // As known then is exactly the facts recorded by then, sent alone (§13).
+    if let Some(known) = &request.known_as_of {
+        let sent = ComputeRequest {
+            facts: request
+                .facts
+                .iter()
+                .filter(|f| &request.recorded_at[&f.id] <= known)
+                .cloned()
+                .collect(),
+            known_as_of: None,
+            ..request.clone()
+        };
+        let mut alone = compute(&sent).map_err(|e| format!("input refused: {e:?}"))?;
+        alone.checkpoint.known_as_of = Some(known.clone());
+        if alone != result {
+            return Err("known_as_of isn't the facts recorded by then, sent alone".into());
+        }
+    }
     // The summary is the full output without its graph.
     let summary = compute(&ComputeRequest {
         output: Output::Summary,
@@ -177,12 +204,14 @@ fn every_vector_resumes_at_every_cut() {
             regime: case.book.regime.clone(),
         };
         let recorded_at = recorded_at(&case).expect("recorded_at parses");
+        let known_as_of = known_as_of(&case).expect("known_as_of parses");
         let request = |facts: Vec<Fact>| ComputeRequest {
             book: book.clone(),
             facts,
             as_of: None,
             checkpoint: None,
             recorded_at: recorded_at.clone(),
+            known_as_of: known_as_of.clone(),
             output: Output::Full,
         };
         let full = compute(&request(facts.clone())).expect("computes");

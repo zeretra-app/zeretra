@@ -134,9 +134,7 @@ pub(crate) fn result(
         }
         match holdings {
             Holdings::Lots(lots) => {
-                let mut lots: Vec<_> = lots.iter().collect();
-                lots.sort_by(|a, b| a.fifo_key().cmp(&b.fifo_key()));
-                open.extend(lots.into_iter().map(|lot| Open {
+                open.extend(lots.fifo().map(|lot| Open {
                     holding: Holding::Node(lot.id.clone()),
                     scope: scope.clone(),
                     currency: currency.clone(),

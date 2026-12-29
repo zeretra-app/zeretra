@@ -1,5 +1,9 @@
 //! Exact numbers (spec §5): quantities are big integers of base units, costs and values are exact
-//! ratios, and rounding happens only at output (§16). No floating point anywhere.
+//! ratios, and rounding for people happens only at output (§16). No floating point anywhere.
+//!
+//! Where the engine divides a cost into parts, each part is kept to [`COST_DECIMALS`] decimals of
+//! its currency, and a part that completes the whole takes exactly what's left: conservation stays
+//! exact by construction, and an AVG pool's cost no longer grows without bound (§5, §8.1).
 
 use crate::fact::Decimal;
 use num_bigint::BigInt;
@@ -54,10 +58,42 @@ pub fn add(a: &Cost, b: &Cost) -> Cost {
     Some(a.as_ref()? + b.as_ref()?)
 }
 
-/// `cost × part / whole`, exact; unknown if `cost` is.
+/// The decimals of its currency a cost divided into parts is kept to (§5).
+pub const COST_DECIMALS: u32 = 18;
+
+/// `cost × part / whole`, rounded half to even to [`COST_DECIMALS`] decimals; unknown if `cost`
+/// is.
 pub fn share(cost: &Cost, part: &BigInt, whole: &BigInt) -> Cost {
     let c = cost.as_ref()?;
-    Some(c * BigRational::new(part.clone(), whole.clone()))
+    let exact = c * BigRational::new(part.clone(), whole.clone());
+    Some(BigRational::new(
+        round_half_even(&exact, COST_DECIMALS),
+        pow10(COST_DECIMALS),
+    ))
+}
+
+/// `cost` divided into `parts` of `whole`: each its [`share`], except that when the parts are
+/// the whole, the last part with any weight takes exactly what the others leave, so they sum to
+/// `cost` (a part of weight 0 costs exactly 0).
+pub fn divide<'a>(
+    cost: &Cost,
+    parts: impl IntoIterator<Item = &'a BigInt>,
+    whole: &BigInt,
+) -> Vec<Cost> {
+    let parts: Vec<&BigInt> = parts.into_iter().collect();
+    let mut out: Vec<Cost> = parts.iter().map(|p| share(cost, p, whole)).collect();
+    let sum: BigInt = parts.iter().copied().sum();
+    let last = parts.iter().rposition(|p| p.is_positive());
+    if &sum == whole
+        && let (Some(c), Some(last)) = (cost, last)
+    {
+        let others: Option<BigRational> = (0..out.len())
+            .filter(|&i| i != last)
+            .map(|i| out[i].clone())
+            .sum();
+        out[last] = others.map(|o| c - o);
+    }
+    out
 }
 
 /// Rounds a value to `scale` decimals, half to even (the neutral regime's mode, §16). Returns
@@ -123,6 +159,30 @@ mod tests {
 
     fn r(n: i64, d: i64) -> BigRational {
         BigRational::new(n.into(), d.into())
+    }
+
+    #[test]
+    fn divided_costs_are_kept_to_18_decimals_and_sum_exactly() {
+        let ten = Some(r(10, 1));
+        let n = |v: i64| BigInt::from(v);
+        let third = Some(BigRational::new(
+            BigInt::parse_bytes(b"3333333333333333333", 10).unwrap(),
+            pow10(18),
+        ));
+        // A share alone is rounded half to even to 18 decimals.
+        assert_eq!(share(&ten, &n(1), &n(3)), third);
+        // Parts that are the whole: the last weighted part takes what's left.
+        let parts = divide(&ten, &[n(1), n(1), n(1)], &n(3));
+        assert_eq!(parts[..2], [third.clone(), third.clone()]);
+        assert_eq!(parts.iter().cloned().sum::<Option<BigRational>>(), ten);
+        // A part of weight 0 costs exactly 0, even last.
+        let parts = divide(&ten, &[n(1), n(1), n(1), n(0)], &n(3));
+        assert_eq!(parts[3], Some(r(0, 1)));
+        assert_eq!(parts.iter().cloned().sum::<Option<BigRational>>(), ten);
+        // Parts short of the whole are each a share: the rest is the remainder's.
+        assert_eq!(divide(&ten, &[n(1)], &n(3)), vec![third]);
+        // An unknown cost divides into unknown parts.
+        assert_eq!(divide(&None, &[n(1), n(2)], &n(3)), vec![None, None]);
     }
 
     #[test]
