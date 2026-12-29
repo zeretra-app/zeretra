@@ -49,6 +49,18 @@ pub struct ComputeRequest {
     /// When the system learned each fact (record metadata, §3). Needed for every fact once a
     /// period is closed (§13): a close holds what was recorded after it.
     pub recorded_at: BTreeMap<FactId, Timestamp>,
+    /// Whether the result carries the graph (§7, §15).
+    pub output: Output,
+}
+
+/// How much a result carries (§15).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Output {
+    /// Everything but the graph.
+    #[default]
+    Summary,
+    /// The graph too.
+    Full,
 }
 
 /// An account (or wallet) and an asset (§6).
@@ -319,9 +331,94 @@ pub struct ComputeResult {
     pub scales: BTreeMap<AssetId, u32>,
     /// The aliases applied (§5): each aliased asset, and the asset it was read as throughout.
     pub aliases: BTreeMap<AssetId, AssetId>,
+    /// With `output: full`: the graph of the facts folded in this computation (§7, §15).
+    pub graph: Option<Graph>,
     /// The state at the end, cut at the last fact folded (in this or an earlier computation), so
     /// the same facts give the same checkpoint however they were split.
     pub checkpoint: Checkpoint,
+}
+
+/// The part of the graph (§7) the facts folded in a computation made: every node they created,
+/// every flow out of a node they spent, and every cost they restated. A node is written once, when
+/// it's created, so the graphs of a computation cut anywhere and its resume append to the graph
+/// of the whole. Each list is in fold order, and within one event by scope, then holding.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Graph {
+    pub nodes: Vec<GraphNode>,
+    pub flows: Vec<Flow>,
+    pub restated: Vec<Restated>,
+}
+
+/// A node as it was created (§7.1): a lot-based node (an intake, a remainder, quantity carried
+/// in, a shortfall), an AVG pool state, or a transit group. It's created by its ID's event: a
+/// node's `event`, else its origin's fact (a shortfall's at its event); a pool state's; a transit
+/// group's transfer out, named by the transfer in it goes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphNode {
+    pub event: FactId,
+    /// A transit group's is the scope it's on its way to.
+    pub scope: Scope,
+    pub holding: Holding,
+    /// Base units of the scope's asset.
+    pub qty: BigInt,
+    /// The reporting currency its cost is in, at its event.
+    pub currency: AssetId,
+    pub cost: Option<Money>,
+    /// Absent for pool states.
+    pub acquired_at: Option<Timestamp>,
+    /// A remainder's: the node it's what's left of. A pool state's: the state before it, when
+    /// that held anything.
+    pub parent: Option<Holding>,
+}
+
+/// One spend's quantity out of a node (§7.2), and where its cost went: one or more destinations
+/// share it (fees spread over several nodes, a reorganization's basis fractions). A node is spent
+/// whole, exactly once: its flows are all at one event, their quantities add up to the node's, and
+/// their exact costs to its cost (`qty` counts once however many destinations share it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flow {
+    pub event: FactId,
+    pub scope: Scope,
+    pub from: Holding,
+    /// Base units of the scope's asset.
+    pub qty: BigInt,
+    /// The reporting currency its costs are in.
+    pub currency: AssetId,
+    /// By destination.
+    pub to: Vec<Part>,
+}
+
+/// A destination's share of a flow's cost. `None` when unknown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub to: Destination,
+    pub cost: Option<Money>,
+}
+
+/// Where a flow's cost goes. A realization, an expense or proceeds is the event's, in its scope.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Destination {
+    /// A node, pool state or transit group the event created (or what's left of the node).
+    Holding { scope: Scope, holding: Holding },
+    /// The basis of the event's realization in this scope.
+    Realization(Scope),
+    /// Subtracted from the proceeds of the event's realization in this scope: a fee (§9.4).
+    Proceeds(Scope),
+    /// The cost of the event's expense in this scope (§9.4).
+    Expense(Scope),
+    /// Out of tracking: a dangling transfer out, or into a blocked scope (§7.1).
+    Sink,
+}
+
+/// A cost restated at a change of reporting currency (§10.1): the holding keeps its ID, and costs
+/// this from the event on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Restated {
+    pub event: FactId,
+    pub scope: Scope,
+    pub holding: Holding,
+    pub currency: AssetId,
+    pub cost: Option<Money>,
 }
 
 /// A balance snapshot compared with the balance the facts state at it (§12).

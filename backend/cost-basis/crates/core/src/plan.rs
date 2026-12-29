@@ -7,7 +7,7 @@
 //! minus what was consumed, and every consumed cost is routed to exactly one destination.
 
 use crate::fact::{AccountId, AssetId, ExpenseKind, FactId, IncomeKind, Timestamp};
-use crate::model::{Diagnostic, Holding, Method, NodeId, Origin, Scope};
+use crate::model::{Destination, Diagnostic, Holding, Method, NodeId, Origin, Scope};
 use crate::number::{Cost, add, share, units_value};
 use num_bigint::BigInt;
 use num_rational::BigRational;
@@ -274,6 +274,107 @@ pub(crate) struct Plan {
     pub expenses: Vec<ExpenseEntry>,
     pub income: Option<IncomeEntry>,
     pub diagnostics: Vec<Diagnostic>,
+    /// A `Split` route's weights aren't basis fractions (a reorganization without them, §9.7):
+    /// what each destination takes is unknown.
+    pub split_unknown: bool,
+}
+
+/// A node as the graph records it, before rounding (§7).
+#[derive(Clone, Debug)]
+pub(crate) struct RawNode {
+    pub event: FactId,
+    pub scope: Scope,
+    pub holding: Holding,
+    pub qty: BigInt,
+    pub currency: AssetId,
+    pub cost: Cost,
+    pub acquired_at: Option<Timestamp>,
+    pub parent: Option<Holding>,
+}
+
+/// A flow as the graph records it, before rounding.
+#[derive(Clone, Debug)]
+pub(crate) struct RawFlow {
+    pub event: FactId,
+    pub scope: Scope,
+    pub from: Holding,
+    pub qty: BigInt,
+    pub currency: AssetId,
+    pub to: Vec<(Destination, Cost)>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RawRestated {
+    pub event: FactId,
+    pub scope: Scope,
+    pub holding: Holding,
+    pub currency: AssetId,
+    pub cost: Cost,
+}
+
+/// What the fold adds to the graph (§7), in fold order.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RawGraph {
+    pub nodes: Vec<RawNode>,
+    pub flows: Vec<RawFlow>,
+    pub restated: Vec<RawRestated>,
+}
+
+impl RawGraph {
+    /// Appends one event's part, in the graph's order: by scope, then holding; a flow's
+    /// destinations by destination, and flows from one holding to the same destinations merged.
+    pub fn append(&mut self, event: RawGraph) {
+        let RawGraph {
+            mut nodes,
+            flows,
+            mut restated,
+        } = event;
+        nodes.sort_by(|a, b| (&a.scope, &a.holding).cmp(&(&b.scope, &b.holding)));
+        restated.sort_by(|a, b| (&a.scope, &a.holding).cmp(&(&b.scope, &b.holding)));
+        let mut merged: Vec<RawFlow> = Vec::new();
+        for mut flow in flows {
+            flow.to.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut to: Vec<(Destination, Cost)> = Vec::new();
+            for (d, c) in flow.to {
+                match to.last_mut() {
+                    Some((last, cost)) if *last == d => *cost = add(cost, &c),
+                    _ => to.push((d, c)),
+                }
+            }
+            flow.to = to;
+            let same = merged.iter_mut().find(|m| {
+                m.scope == flow.scope
+                    && m.from == flow.from
+                    && m.to.len() == flow.to.len()
+                    && m.to.iter().zip(&flow.to).all(|(a, b)| a.0 == b.0)
+            });
+            match same {
+                Some(m) => {
+                    m.qty += &flow.qty;
+                    for (a, b) in m.to.iter_mut().zip(&flow.to) {
+                        a.1 = add(&a.1, &b.1);
+                    }
+                }
+                None => merged.push(flow),
+            }
+        }
+        let key = |f: &RawFlow| {
+            (
+                f.scope.clone(),
+                f.from.clone(),
+                f.to.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>(),
+            )
+        };
+        merged.sort_by_key(key);
+        self.nodes.extend(nodes);
+        self.flows.extend(merged);
+        self.restated.extend(restated);
+    }
+}
+
+/// Records the graph while applying: `arriving` gives the scope a transit group is on its way to.
+pub(crate) struct Record<'a> {
+    pub arriving: &'a dyn Fn(&FactId) -> Scope,
 }
 
 /// A realization as the fold produces it, before rounding.
@@ -307,12 +408,16 @@ pub(crate) struct Applied {
     pub realizations: Vec<RawRealization>,
     pub expenses: Vec<RawExpense>,
     pub income: Option<IncomeEntry>,
+    /// What the event adds to the graph, when recording.
+    pub graph: RawGraph,
 }
 
 /// One spend with everything computed: what it consumes, at what cost per slice.
 struct Computed {
     edge: Holding,
     slice_costs: Vec<Cost>,
+    /// Per slice: where its cost went, for the graph.
+    parts: Vec<Vec<(Destination, Cost)>>,
 }
 
 fn sum<'a>(costs: impl IntoIterator<Item = &'a Cost>) -> Cost {
@@ -327,6 +432,7 @@ pub(crate) fn apply(
     event: &FactId,
     seq: usize,
     plan: Plan,
+    record: Option<&Record<'_>>,
 ) -> Result<Applied, String> {
     // Pass 1: validate and compute, without changing anything.
     let mut computed = Vec::with_capacity(plan.spends.len());
@@ -396,7 +502,11 @@ pub(crate) fn apply(
             .iter()
             .map(|s| share(&cost, &s.qty, &whole))
             .collect();
-        computed.push(Computed { edge, slice_costs });
+        computed.push(Computed {
+            edge,
+            slice_costs,
+            parts: Vec::new(),
+        });
     }
 
     // Route every consumed cost.
@@ -415,8 +525,39 @@ pub(crate) fn apply(
     let mut deduct: Vec<Cost> = vec![Some(BigRational::zero()); plan.realize.len()];
     let mut edges: Vec<Vec<(Holding, BigInt, Cost)>> = vec![Vec::new(); plan.realize.len()];
     let mut expensed: Vec<BigInt> = vec![BigInt::zero(); plan.expenses.len()];
+    // Where a created node's cost ends up: the node, or the pool state the event leaves.
+    let into_created = |n: usize| -> Destination {
+        let c = &plan.creates[n];
+        let holding = if state.method_of(&c.scope) == Method::Avg {
+            Holding::Pool(event.clone())
+        } else {
+            Holding::Node(c.id.clone())
+        };
+        Destination::Holding {
+            scope: c.scope.clone(),
+            holding,
+        }
+    };
+    let in_transit = |g: usize| -> Option<Destination> {
+        let (Some(rec), Some(TransitOut::Groups { into, groups, .. })) =
+            (record, &plan.transit_out)
+        else {
+            return None;
+        };
+        Some(Destination::Holding {
+            scope: (rec.arriving)(into),
+            holding: Holding::Transit {
+                into: into.clone(),
+                origin: groups.get(g)?.0.clone(),
+            },
+        })
+    };
+    let mut parts_of: Vec<Vec<Vec<(Destination, Cost)>>> = Vec::new();
     for (spend, done) in plan.spends.iter().zip(&computed) {
+        let mut slice_parts = Vec::new();
         for (slice, whole_cost) in spend.slices.iter().zip(&done.slice_costs) {
+            let mut parts: Vec<(Destination, Cost)> = Vec::new();
+            let split = matches!(slice.to, Route::Split(_));
             let routed: Vec<(&Route, Cost)> = match &slice.to {
                 Route::Split(parts) => {
                     let total: BigInt = parts.iter().map(|(_, w)| w).sum();
@@ -450,6 +591,11 @@ pub(crate) fn apply(
                         if r_scope != &spend.scope {
                             return Err("a disposal slice from another scope".into());
                         }
+                        let known = !plan.realize[*r].basis_unknown;
+                        parts.push((
+                            Destination::Realization(r_scope.clone()),
+                            cost.clone().filter(|_| known),
+                        ));
                         // A pool's origins are one holding to the reader: one edge per pool state.
                         match edges[*r].last_mut() {
                             Some((h, q, c)) if *h == done.edge => {
@@ -464,6 +610,10 @@ pub(crate) fn apply(
                     Route::Deduct(r) => {
                         let d = deduct.get_mut(*r).ok_or_else(bad)?;
                         *d = add(d, cost);
+                        parts.push((
+                            Destination::Proceeds(plan.realize[*r].scope.clone()),
+                            cost.clone(),
+                        ));
                     }
                     Route::Into(weights) => {
                         let total: BigInt = weights.iter().map(|(_, w)| w).sum();
@@ -472,7 +622,9 @@ pub(crate) fn apply(
                         }
                         for (n, w) in weights {
                             let c = create_costs.get_mut(*n).ok_or_else(bad)?;
-                            *c = add(c, &share(cost, w, &total));
+                            let part = share(cost, w, &total);
+                            *c = add(c, &part);
+                            parts.push((into_created(*n), part));
                         }
                     }
                     Route::Transit(weights) => {
@@ -482,7 +634,11 @@ pub(crate) fn apply(
                         }
                         for (g, w) in weights {
                             let t = transit_costs.get_mut(*g).ok_or_else(bad)?;
-                            *t = add(t, &share(cost, w, &total));
+                            let part = share(cost, w, &total);
+                            *t = add(t, &part);
+                            if let Some(d) = in_transit(*g) {
+                                parts.push((d, part));
+                            }
                         }
                     }
                     Route::Expense(e) => {
@@ -492,13 +648,24 @@ pub(crate) fn apply(
                             return Err("an expense slice from another scope".into());
                         }
                         expensed[*e] += &slice.qty;
+                        parts.push((Destination::Expense(spend.scope.clone()), cost.clone()));
                     }
-                    Route::External => {}
+                    Route::External => parts.push((Destination::Sink, cost.clone())),
                     Route::Pending => return Err("a slice has no route".into()),
                     Route::Split(_) => unreachable!("split above"),
                 }
             }
+            if split && plan.split_unknown {
+                for part in &mut parts {
+                    part.1 = None;
+                }
+            }
+            slice_parts.push(parts);
         }
+        parts_of.push(slice_parts);
+    }
+    for (done, parts) in computed.iter_mut().zip(parts_of) {
+        done.parts = parts;
     }
 
     for (e, qty) in plan.expenses.iter().zip(&expensed) {
@@ -557,10 +724,69 @@ pub(crate) fn apply(
         return Err("creates from a blocked transit".into());
     }
 
+    // The graph (§7): what arrives from transit, and the pools as they were.
+    let mut graph = RawGraph::default();
+    let currency = state.reporting_currency.clone();
+    let mut pools_before: BTreeMap<Scope, (Option<FactId>, BigInt, Cost)> = BTreeMap::new();
+    if let Some(rec) = record {
+        if let (Some(into), Some(Transit::Groups(groups))) = (&plan.transit_in, receives) {
+            let scope = (rec.arriving)(into);
+            for g in groups {
+                let n = plan.creates.iter().position(|c| {
+                    c.scope == scope
+                        && c.id.origin == g.origin
+                        && c.id.event.as_ref() == Some(event)
+                });
+                graph.flows.push(RawFlow {
+                    event: event.clone(),
+                    scope: scope.clone(),
+                    from: Holding::Transit {
+                        into: into.clone(),
+                        origin: g.origin.clone(),
+                    },
+                    qty: g.qty.clone(),
+                    currency: currency.clone(),
+                    to: vec![(n.map_or(Destination::Sink, into_created), g.cost.clone())],
+                });
+            }
+        }
+        let pooled = plan
+            .spends
+            .iter()
+            .filter(|s| matches!(s.from, Source::Pool(_)))
+            .map(|s| &s.scope)
+            .chain(
+                plan.creates
+                    .iter()
+                    .filter(|c| state.method_of(&c.scope) == Method::Avg)
+                    .map(|c| &c.scope),
+            );
+        for scope in pooled {
+            let before = match state.holdings.get(scope) {
+                Some(Holdings::Pool(p)) => (p.state.clone(), p.qty.clone(), p.cost.clone()),
+                _ => (None, BigInt::zero(), Some(BigRational::zero())),
+            };
+            pools_before.insert(scope.clone(), before);
+        }
+    }
+    let mut shortfalls: BTreeMap<Scope, BigInt> = BTreeMap::new();
+
     // Pass 2: apply.
     for (spend, done) in plan.spends.iter().zip(computed) {
         let consumed_qty: BigInt = spend.slices.iter().map(|s| &s.qty).sum();
         let consumed_cost = sum(&done.slice_costs);
+        if record.is_some() {
+            for (slice, to) in spend.slices.iter().zip(done.parts) {
+                graph.flows.push(RawFlow {
+                    event: event.clone(),
+                    scope: spend.scope.clone(),
+                    from: done.edge.clone(),
+                    qty: slice.qty.clone(),
+                    currency: currency.clone(),
+                    to,
+                });
+            }
+        }
         match (&spend.from, state.holdings.get_mut(&spend.scope)) {
             (Source::Node(id), Some(Holdings::Lots(lots))) => {
                 let at = lots.iter().position(|l| &l.id == id).expect("validated");
@@ -571,6 +797,37 @@ pub(crate) fn apply(
                         (Some(c), Some(used)) => Some(c - used),
                         _ => None,
                     };
+                    let rest = NodeId {
+                        origin: lot.id.origin.clone(),
+                        event: Some(event.clone()),
+                    };
+                    if record.is_some() {
+                        let holding = Holding::Node(rest.clone());
+                        graph.flows.push(RawFlow {
+                            event: event.clone(),
+                            scope: spend.scope.clone(),
+                            from: Holding::Node(lot.id.clone()),
+                            qty: rest_qty.clone(),
+                            currency: currency.clone(),
+                            to: vec![(
+                                Destination::Holding {
+                                    scope: spend.scope.clone(),
+                                    holding: holding.clone(),
+                                },
+                                rest_cost.clone(),
+                            )],
+                        });
+                        graph.nodes.push(RawNode {
+                            event: event.clone(),
+                            scope: spend.scope.clone(),
+                            holding,
+                            qty: rest_qty.clone(),
+                            currency: currency.clone(),
+                            cost: rest_cost.clone(),
+                            acquired_at: Some(lot.acquired_at.clone()),
+                            parent: Some(Holding::Node(lot.id.clone())),
+                        });
+                    }
                     lots.push(Lot {
                         id: NodeId {
                             origin: lot.id.origin,
@@ -613,12 +870,54 @@ pub(crate) fn apply(
                 );
                 pool.state = Some(event.clone());
             }
-            (Source::Shortfall, _) => {}
+            (Source::Shortfall, _) => {
+                *shortfalls.entry(spend.scope.clone()).or_default() += &consumed_qty;
+            }
             _ => unreachable!("validated"),
         }
     }
+    if record.is_some() {
+        for (scope, qty) in shortfalls {
+            let cost = state
+                .is_reporting(&scope)
+                .then(|| units_value(&qty, state.scale(&scope.asset)));
+            graph.nodes.push(RawNode {
+                event: event.clone(),
+                holding: Holding::Node(NodeId {
+                    origin: Origin::Shortfall(event.clone()),
+                    event: None,
+                }),
+                scope,
+                qty,
+                currency: currency.clone(),
+                cost,
+                acquired_at: None,
+                parent: None,
+            });
+        }
+    }
+    // What's left of each pool before anything enters it.
+    let pool_rests: BTreeMap<Scope, (BigInt, Cost)> = pools_before
+        .keys()
+        .map(|scope| match state.holdings.get(scope) {
+            Some(Holdings::Pool(p)) => (scope.clone(), (p.qty.clone(), p.cost.clone())),
+            _ => (scope.clone(), (BigInt::zero(), Some(BigRational::zero()))),
+        })
+        .collect();
     for (create, cost) in plan.creates.into_iter().zip(create_costs) {
         let method = state.method_of(&create.scope);
+        if record.is_some() && method != Method::Avg {
+            graph.nodes.push(RawNode {
+                event: event.clone(),
+                scope: create.scope.clone(),
+                holding: Holding::Node(create.id.clone()),
+                qty: create.qty.clone(),
+                currency: currency.clone(),
+                cost: cost.clone(),
+                acquired_at: Some(create.acquired_at.clone()),
+                parent: None,
+            });
+        }
         let holdings = state
             .holdings
             .entry(create.scope.clone())
@@ -639,6 +938,49 @@ pub(crate) fn apply(
             }
         }
     }
+    // Each pool the event touched: the state before it is spent whole, what was left of it
+    // flowing into the state the event leaves, if that holds anything.
+    for (scope, (before, before_qty, _)) in &pools_before {
+        let Some(Holdings::Pool(pool)) = state.holdings.get(scope) else {
+            continue;
+        };
+        let previous = before
+            .as_ref()
+            .filter(|_| before_qty.is_positive())
+            .map(|p| Holding::Pool(p.clone()));
+        let (rest_qty, rest_cost) = &pool_rests[scope];
+        let after = Holding::Pool(event.clone());
+        if let Some(p) = &previous
+            && rest_qty.is_positive()
+        {
+            graph.flows.push(RawFlow {
+                event: event.clone(),
+                scope: scope.clone(),
+                from: p.clone(),
+                qty: rest_qty.clone(),
+                currency: currency.clone(),
+                to: vec![(
+                    Destination::Holding {
+                        scope: scope.clone(),
+                        holding: after.clone(),
+                    },
+                    rest_cost.clone(),
+                )],
+            });
+        }
+        if pool.qty.is_positive() {
+            graph.nodes.push(RawNode {
+                event: event.clone(),
+                scope: scope.clone(),
+                holding: after,
+                qty: pool.qty.clone(),
+                currency: currency.clone(),
+                cost: pool.cost.clone(),
+                acquired_at: None,
+                parent: previous,
+            });
+        }
+    }
     if let Some(into) = &plan.transit_in {
         state.transit.remove(into);
     }
@@ -648,7 +990,7 @@ pub(crate) fn apply(
             groups,
             unknown,
         }) => {
-            let groups = groups
+            let groups: Vec<TransitGroup> = groups
                 .into_iter()
                 .zip(transit_costs)
                 .map(|((origin, acquired_at, qty), cost)| TransitGroup {
@@ -658,6 +1000,22 @@ pub(crate) fn apply(
                     cost: cost.filter(|_| !unknown),
                 })
                 .collect();
+            if let Some(rec) = record {
+                let scope = (rec.arriving)(&into);
+                graph.nodes.extend(groups.iter().map(|g| RawNode {
+                    event: event.clone(),
+                    scope: scope.clone(),
+                    holding: Holding::Transit {
+                        into: into.clone(),
+                        origin: g.origin.clone(),
+                    },
+                    qty: g.qty.clone(),
+                    currency: currency.clone(),
+                    cost: g.cost.clone(),
+                    acquired_at: Some(g.acquired_at.clone()),
+                    parent: None,
+                }));
+            }
             state.transit.insert(into, Transit::Groups(groups));
         }
         Some(TransitOut::Blocked { into }) => {
@@ -708,6 +1066,7 @@ pub(crate) fn apply(
         realizations,
         expenses,
         income: plan.income,
+        graph,
     })
 }
 
@@ -733,13 +1092,24 @@ pub(crate) fn empty(method: Method) -> Holdings {
 /// - AVG → lots: one lot per origin the pool tracks, costing C × q/Q exactly, so Σ qty = Q and
 ///   Σ cost = C. Each keeps its origin's date and fold position; its node is named by the
 ///   election. A regime may later choose another split.
-pub(crate) fn elect(state: &mut State, event: &FactId, target: Target, method: Method) {
+///
+/// When `record`, returns what the conversions add to the graph: each lot flows whole into the
+/// pool state, or the pool state into the lots.
+pub(crate) fn elect(
+    state: &mut State,
+    event: &FactId,
+    target: Target,
+    method: Method,
+    record: bool,
+) -> RawGraph {
     let before: Vec<(Scope, Method)> = state
         .holdings
         .keys()
         .map(|s| (s.clone(), state.method_of(s)))
         .collect();
     state.elections.insert(target, method);
+    let mut graph = RawGraph::default();
+    let currency = state.reporting_currency.clone();
     for (scope, old) in before {
         let new = state.method_of(&scope);
         let holdings = state.holdings.get_mut(&scope).expect("listed above");
@@ -753,7 +1123,21 @@ pub(crate) fn elect(state: &mut State, event: &FactId, target: Target, method: M
                     cost: Some(BigRational::zero()),
                     parts: Vec::new(),
                 };
+                let into = Destination::Holding {
+                    scope: scope.clone(),
+                    holding: Holding::Pool(event.clone()),
+                };
                 for lot in lots {
+                    if record {
+                        graph.flows.push(RawFlow {
+                            event: event.clone(),
+                            scope: scope.clone(),
+                            from: Holding::Node(lot.id.clone()),
+                            qty: lot.qty.clone(),
+                            currency: currency.clone(),
+                            to: vec![(into.clone(), lot.cost.clone())],
+                        });
+                    }
                     pool.qty += &lot.qty;
                     pool.cost = add(&pool.cost, &lot.cost);
                     pool.take_in(lot.id.origin, lot.acquired_at, lot.seq, lot.qty);
@@ -762,6 +1146,18 @@ pub(crate) fn elect(state: &mut State, event: &FactId, target: Target, method: M
                 // creating one here would make a resumed fold differ from a full one.
                 if pool.qty.is_positive() {
                     pool.state = Some(event.clone());
+                    if record {
+                        graph.nodes.push(RawNode {
+                            event: event.clone(),
+                            scope: scope.clone(),
+                            holding: Holding::Pool(event.clone()),
+                            qty: pool.qty.clone(),
+                            currency: currency.clone(),
+                            cost: pool.cost.clone(),
+                            acquired_at: None,
+                            parent: None,
+                        });
+                    }
                     state.holdings.insert(scope, Holdings::Pool(pool));
                 } else {
                     state.holdings.remove(&scope);
@@ -785,6 +1181,36 @@ pub(crate) fn elect(state: &mut State, event: &FactId, target: Target, method: M
                 if lots.is_empty() {
                     state.holdings.remove(&scope);
                 } else {
+                    if record {
+                        let state_id = pool.state.clone().expect("a non-empty pool has a state");
+                        graph.flows.push(RawFlow {
+                            event: event.clone(),
+                            scope: scope.clone(),
+                            from: Holding::Pool(state_id),
+                            qty: pool.qty.clone(),
+                            currency: currency.clone(),
+                            to: lots
+                                .iter()
+                                .map(|l| {
+                                    let to = Destination::Holding {
+                                        scope: scope.clone(),
+                                        holding: Holding::Node(l.id.clone()),
+                                    };
+                                    (to, l.cost.clone())
+                                })
+                                .collect(),
+                        });
+                        graph.nodes.extend(lots.iter().map(|l| RawNode {
+                            event: event.clone(),
+                            scope: scope.clone(),
+                            holding: Holding::Node(l.id.clone()),
+                            qty: l.qty.clone(),
+                            currency: currency.clone(),
+                            cost: l.cost.clone(),
+                            acquired_at: Some(l.acquired_at.clone()),
+                            parent: None,
+                        }));
+                    }
                     state.holdings.insert(scope, Holdings::Lots(lots));
                 }
             }
@@ -792,4 +1218,5 @@ pub(crate) fn elect(state: &mut State, event: &FactId, target: Target, method: M
             _ => unreachable!("a scope's holdings match its method"),
         }
     }
+    graph
 }

@@ -17,7 +17,7 @@ One JSON file per case, grouped by topic (`fifo/`, `avg/`, `transfers/`, ...):
 | `book` | `method` (`fifo`, `lifo`, `hifo`, `avg`, `spec_id`), `reporting_currency`, `regime` (`neutral`) |
 | `facts` | the input facts, valid against the fact schemas, in any order (the engine orders them) |
 | `recorded_at` | when present, each fact's `recorded_at` by fact ID: record metadata, beside the facts, never in them. Needed for every fact when a period is closed (spec §13) |
-| `expected` | `realizations`, `income`, `expenses`, `open`, `diagnostics` and, when any, `reconciliation`, `filing` and `aliases`, as below |
+| `expected` | `realizations`, `income`, `expenses`, `open`, `diagnostics` and, when any, `reconciliation`, `filing` and `aliases`, as below; `graph` when the case checks the graph (spec §7.4) |
 
 `book.method` and `book.reporting_currency` are the method and currency before any `method_election` or
 `reporting_currency` among the facts. Every asset's scale is an `asset_info/1` fact among them (spec
@@ -49,3 +49,20 @@ after `f3` or what `f3` carried in, and `{"shortfall": "f4"}` for quantity spent
 A `pool` names the event that produced the AVG pool state: `"pool": "f2"`. A `transit` is what was on its way
 to a transfer in when the reporting currency changed to its asset, of one origin:
 `{"transit": {"origin": "f1", "into": "t2"}}`.
+
+## The graph
+
+A case with `graph` in `expected` is computed with the full output and its graph compared too (the cases in
+`graph/`). Every other case's graph is still checked against the rules it's built by (spec §7.4), and its
+summary checked to be its full output without the graph. `graph` holds three lists, in fold order and,
+within one event, by scope (account, then asset), then holding (a node before a pool before a transit;
+nodes by origin, then event, absent first):
+
+| List | Each entry |
+|---|---|
+| `nodes` | every node an event created: `event`, `scope`, a `node`, `pool` or `transit` as above, `qty`, `currency`, `cost`, `acquired_at` (not for a pool or a shortfall), and `parent` when it has one: a remainder's node, a pool state's previous state |
+| `flows` | where each spent node went: `event`, `scope`, `from` (a `node`, `pool` or `transit`), `qty` (once), `currency`, and `to`: the destinations sharing its cost, each with its `cost`. A destination is a `node`, `pool` or `transit` with its `scope`, or `{"realization": scope}`, `{"proceeds": scope}`, `{"expense": scope}` (the event's, in that scope) or `{"sink": true}` (out of tracking), in that order |
+| `restated` | the costs a change of reporting currency converted: `event`, `scope`, the holding, `currency`, `cost` |
+
+A transit group's `scope` is the one it's on its way to. Each cost is rounded on its own, so rounded parts
+needn't add up; exact ones do.

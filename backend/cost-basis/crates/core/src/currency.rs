@@ -8,9 +8,11 @@
 //! its identity: only its cost is restated.
 
 use crate::fact::{AssetId, FactId};
-use crate::model::{Diagnostic, DiagnosticKind, Holding, NodeId, Scope, Severity};
+use crate::model::{Destination, Diagnostic, DiagnosticKind, Holding, NodeId, Scope, Severity};
 use crate::number::{Cost, units_value};
-use crate::plan::{Holdings, Lot, RawRealization, State, Transit};
+use crate::plan::{
+    Holdings, Lot, RawFlow, RawGraph, RawNode, RawRealization, RawRestated, State, Transit,
+};
 use crate::price::Priced;
 use num_bigint::BigInt;
 use num_rational::BigRational;
@@ -22,6 +24,9 @@ use num_traits::{Signed, Zero};
 pub(crate) struct Switched {
     pub realizations: Vec<RawRealization>,
     pub diagnostics: Vec<Diagnostic>,
+    /// When recording: the new currency's holdings flow into their realizations and reopen (a
+    /// transit group is restated in place: it's still on its way), every other cost is restated.
+    pub graph: RawGraph,
 }
 
 /// Switches `state` to the reporting currency `to`, as the event `event`. `rate` is what one
@@ -35,6 +40,7 @@ pub(crate) fn switch(
     to: &AssetId,
     rate: Priced,
     arriving: impl Fn(&FactId) -> Scope,
+    record: bool,
 ) -> Switched {
     let old = state.reporting_currency.clone();
     let mut out = Switched::default();
@@ -79,6 +85,38 @@ pub(crate) fn switch(
     let scale = state.scales[to];
     let worth = |qty: &BigInt| units_value(qty, scale);
     let convert = |cost: &Cost| -> Cost { Some(cost.as_ref()? * rate.as_ref()?) };
+    let mut graph = RawGraph::default();
+    let flows = |scope: &Scope, edges: &Vec<(Holding, BigInt, Cost)>| -> Vec<RawFlow> {
+        edges
+            .iter()
+            .map(|(from, qty, cost)| RawFlow {
+                event: event.clone(),
+                scope: scope.clone(),
+                from: from.clone(),
+                qty: qty.clone(),
+                currency: old.clone(),
+                to: vec![(Destination::Realization(scope.clone()), cost.clone())],
+            })
+            .collect()
+    };
+    let node =
+        |scope: &Scope, holding: Holding, qty: &BigInt, cost: &Cost, at: Option<_>| RawNode {
+            event: event.clone(),
+            scope: scope.clone(),
+            holding,
+            qty: qty.clone(),
+            currency: to.clone(),
+            cost: cost.clone(),
+            acquired_at: at,
+            parent: None,
+        };
+    let restate = |scope: &Scope, holding: Holding, cost: &Cost| RawRestated {
+        event: event.clone(),
+        scope: scope.clone(),
+        holding,
+        currency: to.clone(),
+        cost: cost.clone(),
+    };
     let realize = |scope: Scope, edges: Vec<(Holding, BigInt, Cost)>| {
         let qty: BigInt = edges.iter().map(|(_, q, _)| q).sum();
         let basis = edges
@@ -109,7 +147,7 @@ pub(crate) fn switch(
                     continue;
                 }
                 lots.sort_by(|a, b| a.fifo_key().cmp(&b.fifo_key()));
-                let edges = lots
+                let edges: Vec<_> = lots
                     .iter()
                     .map(|l| (Holding::Node(l.id.clone()), l.qty.clone(), l.cost.clone()))
                     .collect();
@@ -136,6 +174,13 @@ pub(crate) fn switch(
                 for r in &mut reopened {
                     r.cost = Some(worth(&r.qty));
                 }
+                if record {
+                    graph.flows.extend(flows(scope, &edges));
+                    graph.nodes.extend(reopened.iter().map(|r| {
+                        let holding = Holding::Node(r.id.clone());
+                        node(scope, holding, &r.qty, &r.cost, Some(r.acquired_at.clone()))
+                    }));
+                }
                 *lots = reopened;
                 out.realizations.push(realize(scope.clone(), edges));
             }
@@ -144,20 +189,45 @@ pub(crate) fn switch(
                     continue;
                 }
                 let state_id = pool.state.clone().expect("a non-empty pool has a state");
-                let edges = vec![(Holding::Pool(state_id), pool.qty.clone(), pool.cost.clone())];
+                let edges = vec![(
+                    Holding::Pool(state_id.clone()),
+                    pool.qty.clone(),
+                    pool.cost.clone(),
+                )];
                 pool.cost = Some(worth(&pool.qty));
                 pool.state = Some(event.clone());
+                if record {
+                    graph.flows.extend(flows(scope, &edges));
+                    let mut state = node(
+                        scope,
+                        Holding::Pool(event.clone()),
+                        &pool.qty,
+                        &pool.cost,
+                        None,
+                    );
+                    state.parent = Some(Holding::Pool(state_id));
+                    graph.nodes.push(state);
+                }
                 out.realizations.push(realize(scope.clone(), edges));
             }
             Holdings::Lots(lots) => {
                 for lot in lots {
                     lot.cost = convert(&lot.cost);
+                    if record {
+                        let holding = Holding::Node(lot.id.clone());
+                        graph.restated.push(restate(scope, holding, &lot.cost));
+                    }
                 }
             }
             // An empty pool's cost is exactly 0, in any currency (§8.1).
             Holdings::Pool(pool) => {
                 if pool.qty.is_positive() {
                     pool.cost = convert(&pool.cost);
+                    if record {
+                        let state_id = pool.state.clone().expect("a non-empty pool has a state");
+                        let holding = Holding::Pool(state_id);
+                        graph.restated.push(restate(scope, holding, &pool.cost));
+                    }
                 }
             }
         }
@@ -172,7 +242,7 @@ pub(crate) fn switch(
         }
         let scope = arriving(into);
         if &scope.asset == to {
-            let edges = groups
+            let edges: Vec<_> = groups
                 .iter()
                 .map(|g| {
                     let from = Holding::Transit {
@@ -185,12 +255,25 @@ pub(crate) fn switch(
             for g in groups.iter_mut() {
                 g.cost = Some(worth(&g.qty));
             }
-            out.realizations.push(realize(scope, edges));
+            if record {
+                graph.flows.extend(flows(&scope, &edges));
+            }
+            out.realizations.push(realize(scope.clone(), edges));
         } else {
             for g in groups.iter_mut() {
                 g.cost = convert(&g.cost);
             }
         }
+        if record {
+            graph.restated.extend(groups.iter().map(|g| {
+                let holding = Holding::Transit {
+                    into: into.clone(),
+                    origin: g.origin.clone(),
+                };
+                restate(&scope, holding, &g.cost)
+            }));
+        }
     }
+    out.graph = graph;
     out
 }

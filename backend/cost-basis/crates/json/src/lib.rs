@@ -9,9 +9,9 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use zeretra_cost_basis_core as core;
 use zeretra_cost_basis_core::{
-    AccountId, Amount, AssetId, Body, ComputeResult, Decimal, Diagnostic, Exchange, ExchangeKind,
-    Fact, FactId, Holding, Money, NodeId, Origin, Scope, Selected, Sequence, Severity, Timestamp,
-    Transfer,
+    AccountId, Amount, AssetId, Body, ComputeResult, Decimal, Destination, Diagnostic, Exchange,
+    ExchangeKind, Fact, FactId, Holding, Money, NodeId, Origin, Scope, Selected, Sequence,
+    Severity, Timestamp, Transfer,
 };
 
 /// Why a fact was refused.
@@ -1249,6 +1249,83 @@ pub fn method(name: &str) -> Option<core::Method> {
 pub fn render(result: &ComputeResult) -> Value {
     let assets = &result.scales;
     let r = Renderer { assets };
+    let mut out = render_summary(&r, result);
+    if let (Some(g), Value::Object(map)) = (&result.graph, &mut out) {
+        map.insert("graph".into(), graph(&r, g));
+    }
+    out
+}
+
+/// The graph (spec §7): nodes, flows and restatements, each money value in its own currency.
+fn graph(r: &Renderer<'_>, g: &core::Graph) -> Value {
+    let held = |h: &Holding| {
+        let mut out = Map::new();
+        holding(&mut out, h);
+        Value::Object(out)
+    };
+    json!({
+        "nodes": g.nodes.iter().map(|n| {
+            let mut out = Map::new();
+            out.insert("event".into(), n.event.as_str().into());
+            out.insert("scope".into(), scope(&n.scope));
+            holding(&mut out, &n.holding);
+            out.insert("qty".into(), r.qty(&n.scope.asset, &n.qty).into());
+            out.insert("currency".into(), n.currency.as_str().into());
+            r.money(&mut out, &n.currency, "cost", n.cost.as_ref());
+            if let Some(at) = &n.acquired_at {
+                out.insert("acquired_at".into(), at.as_str().into());
+            }
+            if let Some(p) = &n.parent {
+                out.insert("parent".into(), held(p));
+            }
+            Value::Object(out)
+        }).collect::<Vec<_>>(),
+        "flows": g.flows.iter().map(|f| {
+            let mut out = Map::new();
+            out.insert("event".into(), f.event.as_str().into());
+            out.insert("scope".into(), scope(&f.scope));
+            out.insert("from".into(), held(&f.from));
+            out.insert("qty".into(), r.qty(&f.scope.asset, &f.qty).into());
+            out.insert("currency".into(), f.currency.as_str().into());
+            out.insert("to".into(), f.to.iter().map(|p| {
+                let mut part = Map::new();
+                match &p.to {
+                    Destination::Holding { scope: s, holding: h } => {
+                        part.insert("scope".into(), scope(s));
+                        holding(&mut part, h);
+                    }
+                    Destination::Realization(s) => {
+                        part.insert("realization".into(), scope(s));
+                    }
+                    Destination::Proceeds(s) => {
+                        part.insert("proceeds".into(), scope(s));
+                    }
+                    Destination::Expense(s) => {
+                        part.insert("expense".into(), scope(s));
+                    }
+                    Destination::Sink => {
+                        part.insert("sink".into(), true.into());
+                    }
+                }
+                r.money(&mut part, &f.currency, "cost", p.cost.as_ref());
+                Value::Object(part)
+            }).collect());
+            Value::Object(out)
+        }).collect::<Vec<_>>(),
+        "restated": g.restated.iter().map(|x| {
+            let mut out = Map::new();
+            out.insert("event".into(), x.event.as_str().into());
+            out.insert("scope".into(), scope(&x.scope));
+            holding(&mut out, &x.holding);
+            out.insert("currency".into(), x.currency.as_str().into());
+            r.money(&mut out, &x.currency, "cost", x.cost.as_ref());
+            Value::Object(out)
+        }).collect::<Vec<_>>(),
+    })
+}
+
+fn render_summary(r: &Renderer<'_>, result: &ComputeResult) -> Value {
+    let assets = &result.scales;
     json!({
         "realizations": result.realizations.iter().map(|x| {
             let mut out = Map::new();
@@ -1335,7 +1412,7 @@ pub fn render(result: &ComputeResult) -> Value {
             out.insert("status".into(), x.status.as_str().into());
             Value::Object(out)
         }).collect::<Vec<_>>(),
-        "diagnostics": result.diagnostics.iter().map(|d| diagnostic(&r, d)).collect::<Vec<_>>(),
+        "diagnostics": result.diagnostics.iter().map(|d| diagnostic(r, d)).collect::<Vec<_>>(),
         "filing": result.filing.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
         "aliases": result.aliases.iter().map(|(asset, to)| json!({
             "asset": asset.as_str(),

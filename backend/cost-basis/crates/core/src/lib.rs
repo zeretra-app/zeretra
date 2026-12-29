@@ -16,6 +16,7 @@ mod currency;
 mod declaration;
 mod fact;
 mod fee;
+mod graph;
 mod model;
 mod number;
 mod order;
@@ -36,10 +37,11 @@ pub use fact::{
     ExchangeKind, ExpenseKind, Fact, FactId, GroupId, IncomeKind, Issued, Observer, PeriodKind,
     Selected, Sequence, Timestamp, Transfer,
 };
+pub use graph::verify;
 pub use model::{
-    Book, ComputeRequest, ComputeResult, Diagnostic, DiagnosticKind, Edge, Expense, Holding,
-    Income, InputError, Method, Money, NodeId, Open, Origin, Realization, Reconciliation,
-    ReconciliationStatus, Scope, Severity,
+    Book, ComputeRequest, ComputeResult, Destination, Diagnostic, DiagnosticKind, Edge, Expense,
+    Flow, Graph, GraphNode, Holding, Income, InputError, Method, Money, NodeId, Open, Origin,
+    Output, Part, Realization, Reconciliation, ReconciliationStatus, Restated, Scope, Severity,
 };
 pub use num_bigint::{BigInt, Sign};
 pub use num_rational::BigRational;
@@ -134,6 +136,18 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
     let mut expenses = Vec::new();
     let mut reconciliation = Vec::new();
     let mut diagnostics = Vec::new();
+    let full = request.output == Output::Full;
+    let mut graph = plan::RawGraph::default();
+    let arriving = |into: &FactId| match &facts[into].body {
+        Body::TransferIn(t) => Scope {
+            account: t.account.clone(),
+            asset: t.asset.clone(),
+        },
+        _ => unreachable!("transit is keyed by a transfer in"),
+    };
+    let record = plan::Record {
+        arriving: &arriving,
+    };
     for &(fact, at) in &ordered {
         if start.as_ref().is_some_and(|s| at <= s) {
             continue; // folded before the checkpoint: here only as a reference
@@ -193,18 +207,12 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
                         account: account.clone(),
                         asset: asset.clone(),
                     };
-                    plan::elect(&mut state, &fact.id, target, *method);
+                    graph.append(plan::elect(&mut state, &fact.id, target, *method, full));
                 }
                 Body::ReportingCurrency { currency: to, .. } => {
                     let rate = prices.price(&fact.id, &state.reporting_currency, to);
-                    let arriving = |into: &FactId| match &facts[into].body {
-                        Body::TransferIn(t) => Scope {
-                            account: t.account.clone(),
-                            asset: t.asset.clone(),
-                        },
-                        _ => unreachable!("transit is keyed by a transfer in"),
-                    };
-                    let switched = currency::switch(&mut state, &fact.id, to, rate, arriving);
+                    let switched = currency::switch(&mut state, &fact.id, to, rate, arriving, full);
+                    graph.append(switched.graph);
                     realizations.extend(switched.realizations);
                     diagnostics.extend(switched.diagnostics);
                 }
@@ -217,8 +225,9 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         let moved = balance::moved(&state, &ctx, fact);
         let mut plan = planner::plan(&state, &ctx, fact);
         let raised = std::mem::take(&mut plan.diagnostics);
-        match plan::apply(&mut state, &fact.id, seq, plan) {
+        match plan::apply(&mut state, &fact.id, seq, plan, full.then_some(&record)) {
             Ok(done) => {
+                graph.append(done.graph);
                 realizations.extend(done.realizations);
                 expenses.extend(done.expenses);
                 income.extend(done.income.map(|i| (fact.id.clone(), currency, i)));
@@ -278,6 +287,7 @@ pub fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError
         reconciliation,
         diagnostics,
         filing,
+        graph: full.then_some(graph),
     };
     Ok(output::result(&state, folded, checkpoint, aliases))
 }

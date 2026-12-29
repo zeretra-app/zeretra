@@ -57,6 +57,10 @@ pub struct Expected {
     /// The aliases applied (absent: none).
     #[serde(default)]
     pub aliases: Vec<serde_json::Value>,
+    /// The graph, when the case checks it (absent: not checked, though every case's graph is
+    /// still checked against the rules it's built by).
+    #[serde(default)]
+    pub graph: Option<serde_json::Value>,
 }
 
 /// Every JSON file under `dir`, sorted by path so runs are deterministic.

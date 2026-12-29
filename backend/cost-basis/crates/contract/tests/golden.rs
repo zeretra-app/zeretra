@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use zeretra_cost_basis_contract::{VECTORS_DIR, json_files, load_case};
 use zeretra_cost_basis_core::{
-    AssetId, Book, ComputeRequest, Fact, FactId, Timestamp, compute, facts_to_resume,
+    AssetId, Book, ComputeRequest, ComputeResult, Fact, FactId, Graph, Output, Timestamp, compute,
+    facts_to_resume, verify,
 };
 use zeretra_cost_basis_json::{
     checkpoint_from_json, checkpoint_to_json, method, parse_fact, render,
@@ -89,10 +90,28 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         as_of: None,
         checkpoint: None,
         recorded_at: recorded_at(case)?,
+        output: Output::Full,
     };
     let result = compute(&request).map_err(|e| format!("input refused: {e:?}"))?;
-    let actual = render(&result);
-    let expected = json!({
+    checked(&result)?;
+    // The summary is the full output without its graph.
+    let summary = compute(&ComputeRequest {
+        output: Output::Summary,
+        ..request.clone()
+    })
+    .map_err(|e| format!("input refused: {e:?}"))?;
+    let without = ComputeResult {
+        graph: None,
+        ..result.clone()
+    };
+    if summary.graph.is_some() || summary != without {
+        return Err("the summary isn't the full output without its graph".into());
+    }
+    let mut actual = render(&result);
+    if case.expected.graph.is_none() {
+        actual.as_object_mut().expect("an object").remove("graph");
+    }
+    let mut expected = json!({
         "realizations": case.expected.realizations,
         "income": case.expected.income,
         "expenses": case.expected.expenses,
@@ -102,6 +121,9 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         "filing": case.expected.filing,
         "aliases": case.expected.aliases,
     });
+    if let Some(graph) = &case.expected.graph {
+        expected["graph"] = graph.clone();
+    }
     if actual == expected {
         return Ok(());
     }
@@ -115,6 +137,7 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         "diagnostics",
         "filing",
         "aliases",
+        "graph",
     ] {
         if actual[key] != expected[key] {
             diff += &format!(
@@ -125,6 +148,12 @@ fn run(case: &zeretra_cost_basis_contract::Case) -> Result<(), String> {
         }
     }
     Err(diff)
+}
+
+/// The graph of a computation from zero keeps the rules it's built by (spec §7.2).
+fn checked(result: &ComputeResult) -> Result<(), String> {
+    verify(result)
+        .map_err(|problems| format!("the graph breaks its rules:\n  {}", problems.join("\n  ")))
 }
 
 /// Every vector, cut at each of its facts' times (§14.5): the prefix up to the cut, then a resume
@@ -154,6 +183,7 @@ fn every_vector_resumes_at_every_cut() {
             as_of: None,
             checkpoint: None,
             recorded_at: recorded_at.clone(),
+            output: Output::Full,
         };
         let full = compute(&request(facts.clone())).expect("computes");
         let mut cuts: Vec<_> = facts.iter().map(|f| f.occurred_at.clone()).collect();
@@ -190,6 +220,11 @@ fn every_vector_resumes_at_every_cut() {
             expenses.extend(rest.expenses.iter().cloned());
             let mut reconciliation = prefix.reconciliation.clone();
             reconciliation.extend(rest.reconciliation.iter().cloned());
+            let mut graph: Graph = prefix.graph.clone().expect("a full output");
+            let after = rest.graph.clone().expect("a full output");
+            graph.nodes.extend(after.nodes);
+            graph.flows.extend(after.flows);
+            graph.restated.extend(after.restated);
             if realizations != full.realizations
                 || reconciliation != full.reconciliation
                 || income != full.income
@@ -198,6 +233,7 @@ fn every_vector_resumes_at_every_cut() {
                 || rest.open != full.open
                 || rest.filing != full.filing
                 || rest.checkpoint != full.checkpoint
+                || Some(graph) != full.graph
             {
                 failures.push(format!(
                     "{}: resuming at {} differs",

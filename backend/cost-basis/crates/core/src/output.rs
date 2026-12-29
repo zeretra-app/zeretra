@@ -4,10 +4,11 @@
 
 use crate::fact::{AssetId, FactId};
 use crate::model::{
-    ComputeResult, Diagnostic, Edge, Expense, Holding, Income, Money, Open, Realization,
+    ComputeResult, Diagnostic, Edge, Expense, Flow, Graph, GraphNode, Holding, Income, Money, Open,
+    Part, Realization, Restated,
 };
 use crate::number::{allocate, pow10, round_half_even};
-use crate::plan::{Holdings, IncomeEntry, RawExpense, RawRealization, State};
+use crate::plan::{Holdings, IncomeEntry, RawExpense, RawGraph, RawRealization, State};
 use num_rational::BigRational;
 use num_traits::Signed;
 
@@ -19,6 +20,8 @@ pub(crate) struct Folded {
     pub reconciliation: Vec<crate::model::Reconciliation>,
     pub diagnostics: Vec<Diagnostic>,
     pub filing: Vec<FactId>,
+    /// With `output: full`.
+    pub graph: Option<RawGraph>,
 }
 
 pub(crate) fn result(
@@ -34,6 +37,7 @@ pub(crate) fn result(
         reconciliation,
         diagnostics,
         filing,
+        graph,
     } = folded;
     let in_currency = |currency: &AssetId| {
         let scale = state.scale(currency);
@@ -153,7 +157,62 @@ pub(crate) fn result(
         }
     }
 
+    // Each graph cost is rounded on its own, in its currency: exact costs add up (§7.2), rounded
+    // ones needn't.
+    let graph = graph.map(|g| {
+        let round = |currency: &AssetId, cost: &Option<BigRational>| {
+            cost.as_ref().map(in_currency(currency))
+        };
+        Graph {
+            nodes: g
+                .nodes
+                .into_iter()
+                .map(|n| GraphNode {
+                    cost: round(&n.currency, &n.cost),
+                    event: n.event,
+                    scope: n.scope,
+                    holding: n.holding,
+                    qty: n.qty,
+                    currency: n.currency,
+                    acquired_at: n.acquired_at,
+                    parent: n.parent,
+                })
+                .collect(),
+            flows: g
+                .flows
+                .into_iter()
+                .map(|f| Flow {
+                    to: f
+                        .to
+                        .into_iter()
+                        .map(|(to, cost)| Part {
+                            to,
+                            cost: round(&f.currency, &cost),
+                        })
+                        .collect(),
+                    event: f.event,
+                    scope: f.scope,
+                    from: f.from,
+                    qty: f.qty,
+                    currency: f.currency,
+                })
+                .collect(),
+            restated: g
+                .restated
+                .into_iter()
+                .map(|r| Restated {
+                    cost: round(&r.currency, &r.cost),
+                    event: r.event,
+                    scope: r.scope,
+                    holding: r.holding,
+                    currency: r.currency,
+                })
+                .collect(),
+        }
+    });
+
     ComputeResult {
+        graph,
         realizations,
         income,
         expenses,

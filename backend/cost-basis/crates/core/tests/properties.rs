@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use zeretra_cost_basis_core::{
     AccountId, Amount, AssetId, BigInt, BigRational, Body, Book, Checkpoint, ComputeRequest,
     ComputeResult, Decimal, DiagnosticKind, Exchange, ExchangeKind, ExpenseKind, Fact, FactId,
-    IncomeKind, Method, Observer, PeriodKind, Scope, Selected, Timestamp, Transfer, compute,
-    facts_to_resume,
+    IncomeKind, InputError, Method, Observer, Output, PeriodKind, Scope, Selected, Timestamp,
+    Transfer, facts_to_resume, verify,
 };
 
 const METHODS: [Method; 5] = [
@@ -542,6 +542,25 @@ fn request(method: Method, mut facts: Vec<Fact>) -> ComputeRequest {
         as_of: None,
         checkpoint: None,
         recorded_at: BTreeMap::new(),
+        output: Output::Full,
+    }
+}
+
+/// The engine, with every graph computed from zero checked against the rules it's built by
+/// (§7.2): every property checks them, on every history it generates.
+fn compute(request: &ComputeRequest) -> Result<ComputeResult, Vec<InputError>> {
+    let result = zeretra_cost_basis_core::compute(request)?;
+    if request.checkpoint.is_none() {
+        checked(&result);
+    }
+    Ok(result)
+}
+
+fn checked(result: &ComputeResult) {
+    if result.graph.is_some()
+        && let Err(problems) = verify(result)
+    {
+        panic!("the graph breaks its rules:\n{}", problems.join("\n"));
     }
 }
 
@@ -1334,6 +1353,7 @@ fn in_pieces_with(
     let mut expenses = Vec::new();
     let mut reconciliation = Vec::new();
     let mut diagnostics = Vec::new();
+    let mut graph = zeretra_cost_basis_core::Graph::default();
     let mut ends: Vec<Option<Timestamp>> = cuts.iter().cloned().map(Some).collect();
     ends.push(None);
     let mut last = None;
@@ -1354,11 +1374,15 @@ fn in_pieces_with(
         expenses.extend(piece.expenses.iter().cloned());
         reconciliation.extend(piece.reconciliation.iter().cloned());
         diagnostics.extend(piece.diagnostics.iter().cloned());
+        let part = piece.graph.clone().expect("a full output");
+        graph.nodes.extend(part.nodes);
+        graph.flows.extend(part.flows);
+        graph.restated.extend(part.restated);
         checkpoint = Some(piece.checkpoint.clone());
         last = Some(piece);
     }
     let last = last.expect("at least one piece");
-    ComputeResult {
+    let whole = ComputeResult {
         realizations,
         income,
         expenses,
@@ -1368,8 +1392,12 @@ fn in_pieces_with(
         filing: last.filing,
         scales: last.scales,
         aliases: last.aliases,
+        graph: Some(graph),
         checkpoint: last.checkpoint,
-    }
+    };
+    // The pieces' graphs, appended, keep the rules too.
+    checked(&whole);
+    whole
 }
 
 fn cuts(ops: &[Op], picks: &[prop::sample::Index]) -> Vec<Timestamp> {

@@ -1,0 +1,886 @@
+{
+  "description": "FIFO's graph: an intake spent in part leaves a remainder whose parent is it; a sale's give side flows into its realization; a fee netted from what the sale receives is no flow at all, while one paid from lots of a third asset flows into the sale's proceeds; a linked transfer flows into a transit group, named by the transfer in, and arrives as a node of the same origin.",
+  "book": {
+    "method": "fifo",
+    "reporting_currency": "USD",
+    "regime": "neutral"
+  },
+  "facts": [
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-USD",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "USD",
+      "scale": "2"
+    },
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-BTC",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "BTC",
+      "scale": "8"
+    },
+    {
+      "schema_version": "asset_info/1",
+      "id": "asset-BNB",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "asset": "BNB",
+      "scale": "8"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "f1",
+      "occurred_at": "2026-01-01T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "USD",
+      "qty": "30000.00"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f2",
+      "occurred_at": "2026-01-02T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "20000.00"
+      },
+      "get": {
+        "asset": "BTC",
+        "qty": "2.00000000"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f3",
+      "occurred_at": "2026-01-03T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "BTC",
+        "qty": "0.50000000"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "15000.00"
+      },
+      "kind": "trade",
+      "fee": {
+        "asset": "USD",
+        "qty": "10.00"
+      }
+    },
+    {
+      "schema_version": "transfer_out/1",
+      "id": "t1",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "asset": "BTC",
+      "qty": "1.00000000"
+    },
+    {
+      "schema_version": "transfer_in/1",
+      "id": "t2",
+      "occurred_at": "2026-01-05T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-2",
+      "asset": "BTC",
+      "qty": "0.99900000"
+    },
+    {
+      "schema_version": "transfer_link/1",
+      "id": "l1",
+      "occurred_at": "2026-01-04T00:00:00.000000Z",
+      "source": "manual",
+      "out": "t1",
+      "in": "t2"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f4",
+      "occurred_at": "2026-01-06T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "USD",
+        "qty": "100.00"
+      },
+      "get": {
+        "asset": "BNB",
+        "qty": "1.00000000"
+      },
+      "kind": "trade"
+    },
+    {
+      "schema_version": "exchange/1",
+      "id": "f5",
+      "occurred_at": "2026-01-07T00:00:00.000000Z",
+      "source": "manual",
+      "account": "acct-1",
+      "give": {
+        "asset": "BTC",
+        "qty": "0.25000000"
+      },
+      "get": {
+        "asset": "USD",
+        "qty": "8000.00"
+      },
+      "kind": "trade",
+      "fee": {
+        "asset": "BNB",
+        "qty": "0.10000000"
+      }
+    }
+  ],
+  "expected": {
+    "realizations": [
+      {
+        "event": "f2",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "20000.00",
+        "proceeds": "20000.00",
+        "basis": "20000.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1"
+            },
+            "qty": "20000.00",
+            "cost": "20000.00"
+          }
+        ]
+      },
+      {
+        "event": "f3",
+        "scope": {
+          "account": "acct-1",
+          "asset": "BTC"
+        },
+        "currency": "USD",
+        "qty": "0.50000000",
+        "proceeds": "14990.00",
+        "basis": "5000.00",
+        "gain": "9990.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f2"
+            },
+            "qty": "0.50000000",
+            "cost": "5000.00"
+          }
+        ]
+      },
+      {
+        "event": "f4",
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "100.00",
+        "proceeds": "100.00",
+        "basis": "100.00",
+        "gain": "0.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f1",
+              "event": "f2"
+            },
+            "qty": "100.00",
+            "cost": "100.00"
+          }
+        ]
+      },
+      {
+        "event": "f5",
+        "scope": {
+          "account": "acct-1",
+          "asset": "BTC"
+        },
+        "currency": "USD",
+        "qty": "0.25000000",
+        "proceeds": "7990.00",
+        "basis": "2500.00",
+        "gain": "5490.00",
+        "edges": [
+          {
+            "node": {
+              "origin": "f2",
+              "event": "t1"
+            },
+            "qty": "0.25000000",
+            "cost": "2500.00"
+          }
+        ]
+      }
+    ],
+    "income": [],
+    "expenses": [],
+    "open": [
+      {
+        "node": {
+          "origin": "f4",
+          "event": "f5"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "BNB"
+        },
+        "currency": "USD",
+        "qty": "0.90000000",
+        "cost": "90.00",
+        "acquired_at": "2026-01-06T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2",
+          "event": "f5"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "BTC"
+        },
+        "currency": "USD",
+        "qty": "0.25000000",
+        "cost": "2500.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f1",
+          "event": "f4"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "9900.00",
+        "cost": "9900.00",
+        "acquired_at": "2026-01-01T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f3"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "14990.00",
+        "cost": "14990.00",
+        "acquired_at": "2026-01-03T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f5"
+        },
+        "scope": {
+          "account": "acct-1",
+          "asset": "USD"
+        },
+        "currency": "USD",
+        "qty": "8000.00",
+        "cost": "8000.00",
+        "acquired_at": "2026-01-07T00:00:00.000000Z"
+      },
+      {
+        "node": {
+          "origin": "f2",
+          "event": "t2"
+        },
+        "scope": {
+          "account": "acct-2",
+          "asset": "BTC"
+        },
+        "currency": "USD",
+        "qty": "0.99900000",
+        "cost": "10000.00",
+        "acquired_at": "2026-01-02T00:00:00.000000Z"
+      }
+    ],
+    "diagnostics": [],
+    "graph": {
+      "nodes": [
+        {
+          "event": "f1",
+          "scope": {
+            "account": "acct-1",
+            "asset": "USD"
+          },
+          "node": {
+            "origin": "f1"
+          },
+          "qty": "30000.00",
+          "currency": "USD",
+          "cost": "30000.00",
+          "acquired_at": "2026-01-01T00:00:00.000000Z"
+        },
+        {
+          "event": "f2",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BTC"
+          },
+          "node": {
+            "origin": "f2"
+          },
+          "qty": "2.00000000",
+          "currency": "USD",
+          "cost": "20000.00",
+          "acquired_at": "2026-01-02T00:00:00.000000Z"
+        },
+        {
+          "event": "f2",
+          "scope": {
+            "account": "acct-1",
+            "asset": "USD"
+          },
+          "node": {
+            "origin": "f1",
+            "event": "f2"
+          },
+          "qty": "10000.00",
+          "currency": "USD",
+          "cost": "10000.00",
+          "acquired_at": "2026-01-01T00:00:00.000000Z",
+          "parent": {
+            "node": {
+              "origin": "f1"
+            }
+          }
+        },
+        {
+          "event": "f3",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BTC"
+          },
+          "node": {
+            "origin": "f2",
+            "event": "f3"
+          },
+          "qty": "1.50000000",
+          "currency": "USD",
+          "cost": "15000.00",
+          "acquired_at": "2026-01-02T00:00:00.000000Z",
+          "parent": {
+            "node": {
+              "origin": "f2"
+            }
+          }
+        },
+        {
+          "event": "f3",
+          "scope": {
+            "account": "acct-1",
+            "asset": "USD"
+          },
+          "node": {
+            "origin": "f3"
+          },
+          "qty": "14990.00",
+          "currency": "USD",
+          "cost": "14990.00",
+          "acquired_at": "2026-01-03T00:00:00.000000Z"
+        },
+        {
+          "event": "t1",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BTC"
+          },
+          "node": {
+            "origin": "f2",
+            "event": "t1"
+          },
+          "qty": "0.50000000",
+          "currency": "USD",
+          "cost": "5000.00",
+          "acquired_at": "2026-01-02T00:00:00.000000Z",
+          "parent": {
+            "node": {
+              "origin": "f2",
+              "event": "f3"
+            }
+          }
+        },
+        {
+          "event": "t1",
+          "scope": {
+            "account": "acct-2",
+            "asset": "BTC"
+          },
+          "transit": {
+            "origin": "f2",
+            "into": "t2"
+          },
+          "qty": "0.99900000",
+          "currency": "USD",
+          "cost": "10000.00",
+          "acquired_at": "2026-01-02T00:00:00.000000Z"
+        },
+        {
+          "event": "t2",
+          "scope": {
+            "account": "acct-2",
+            "asset": "BTC"
+          },
+          "node": {
+            "origin": "f2",
+            "event": "t2"
+          },
+          "qty": "0.99900000",
+          "currency": "USD",
+          "cost": "10000.00",
+          "acquired_at": "2026-01-02T00:00:00.000000Z"
+        },
+        {
+          "event": "f4",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BNB"
+          },
+          "node": {
+            "origin": "f4"
+          },
+          "qty": "1.00000000",
+          "currency": "USD",
+          "cost": "100.00",
+          "acquired_at": "2026-01-06T00:00:00.000000Z"
+        },
+        {
+          "event": "f4",
+          "scope": {
+            "account": "acct-1",
+            "asset": "USD"
+          },
+          "node": {
+            "origin": "f1",
+            "event": "f4"
+          },
+          "qty": "9900.00",
+          "currency": "USD",
+          "cost": "9900.00",
+          "acquired_at": "2026-01-01T00:00:00.000000Z",
+          "parent": {
+            "node": {
+              "origin": "f1",
+              "event": "f2"
+            }
+          }
+        },
+        {
+          "event": "f5",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BNB"
+          },
+          "node": {
+            "origin": "f4",
+            "event": "f5"
+          },
+          "qty": "0.90000000",
+          "currency": "USD",
+          "cost": "90.00",
+          "acquired_at": "2026-01-06T00:00:00.000000Z",
+          "parent": {
+            "node": {
+              "origin": "f4"
+            }
+          }
+        },
+        {
+          "event": "f5",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BTC"
+          },
+          "node": {
+            "origin": "f2",
+            "event": "f5"
+          },
+          "qty": "0.25000000",
+          "currency": "USD",
+          "cost": "2500.00",
+          "acquired_at": "2026-01-02T00:00:00.000000Z",
+          "parent": {
+            "node": {
+              "origin": "f2",
+              "event": "t1"
+            }
+          }
+        },
+        {
+          "event": "f5",
+          "scope": {
+            "account": "acct-1",
+            "asset": "USD"
+          },
+          "node": {
+            "origin": "f5"
+          },
+          "qty": "8000.00",
+          "currency": "USD",
+          "cost": "8000.00",
+          "acquired_at": "2026-01-07T00:00:00.000000Z"
+        }
+      ],
+      "flows": [
+        {
+          "event": "f2",
+          "scope": {
+            "account": "acct-1",
+            "asset": "USD"
+          },
+          "from": {
+            "node": {
+              "origin": "f1"
+            }
+          },
+          "qty": "10000.00",
+          "currency": "USD",
+          "to": [
+            {
+              "scope": {
+                "account": "acct-1",
+                "asset": "USD"
+              },
+              "node": {
+                "origin": "f1",
+                "event": "f2"
+              },
+              "cost": "10000.00"
+            }
+          ]
+        },
+        {
+          "event": "f2",
+          "scope": {
+            "account": "acct-1",
+            "asset": "USD"
+          },
+          "from": {
+            "node": {
+              "origin": "f1"
+            }
+          },
+          "qty": "20000.00",
+          "currency": "USD",
+          "to": [
+            {
+              "realization": {
+                "account": "acct-1",
+                "asset": "USD"
+              },
+              "cost": "20000.00"
+            }
+          ]
+        },
+        {
+          "event": "f3",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BTC"
+          },
+          "from": {
+            "node": {
+              "origin": "f2"
+            }
+          },
+          "qty": "1.50000000",
+          "currency": "USD",
+          "to": [
+            {
+              "scope": {
+                "account": "acct-1",
+                "asset": "BTC"
+              },
+              "node": {
+                "origin": "f2",
+                "event": "f3"
+              },
+              "cost": "15000.00"
+            }
+          ]
+        },
+        {
+          "event": "f3",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BTC"
+          },
+          "from": {
+            "node": {
+              "origin": "f2"
+            }
+          },
+          "qty": "0.50000000",
+          "currency": "USD",
+          "to": [
+            {
+              "realization": {
+                "account": "acct-1",
+                "asset": "BTC"
+              },
+              "cost": "5000.00"
+            }
+          ]
+        },
+        {
+          "event": "t1",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BTC"
+          },
+          "from": {
+            "node": {
+              "origin": "f2",
+              "event": "f3"
+            }
+          },
+          "qty": "0.50000000",
+          "currency": "USD",
+          "to": [
+            {
+              "scope": {
+                "account": "acct-1",
+                "asset": "BTC"
+              },
+              "node": {
+                "origin": "f2",
+                "event": "t1"
+              },
+              "cost": "5000.00"
+            }
+          ]
+        },
+        {
+          "event": "t1",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BTC"
+          },
+          "from": {
+            "node": {
+              "origin": "f2",
+              "event": "f3"
+            }
+          },
+          "qty": "1.00000000",
+          "currency": "USD",
+          "to": [
+            {
+              "scope": {
+                "account": "acct-2",
+                "asset": "BTC"
+              },
+              "transit": {
+                "origin": "f2",
+                "into": "t2"
+              },
+              "cost": "10000.00"
+            }
+          ]
+        },
+        {
+          "event": "t2",
+          "scope": {
+            "account": "acct-2",
+            "asset": "BTC"
+          },
+          "from": {
+            "transit": {
+              "origin": "f2",
+              "into": "t2"
+            }
+          },
+          "qty": "0.99900000",
+          "currency": "USD",
+          "to": [
+            {
+              "scope": {
+                "account": "acct-2",
+                "asset": "BTC"
+              },
+              "node": {
+                "origin": "f2",
+                "event": "t2"
+              },
+              "cost": "10000.00"
+            }
+          ]
+        },
+        {
+          "event": "f4",
+          "scope": {
+            "account": "acct-1",
+            "asset": "USD"
+          },
+          "from": {
+            "node": {
+              "origin": "f1",
+              "event": "f2"
+            }
+          },
+          "qty": "9900.00",
+          "currency": "USD",
+          "to": [
+            {
+              "scope": {
+                "account": "acct-1",
+                "asset": "USD"
+              },
+              "node": {
+                "origin": "f1",
+                "event": "f4"
+              },
+              "cost": "9900.00"
+            }
+          ]
+        },
+        {
+          "event": "f4",
+          "scope": {
+            "account": "acct-1",
+            "asset": "USD"
+          },
+          "from": {
+            "node": {
+              "origin": "f1",
+              "event": "f2"
+            }
+          },
+          "qty": "100.00",
+          "currency": "USD",
+          "to": [
+            {
+              "realization": {
+                "account": "acct-1",
+                "asset": "USD"
+              },
+              "cost": "100.00"
+            }
+          ]
+        },
+        {
+          "event": "f5",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BNB"
+          },
+          "from": {
+            "node": {
+              "origin": "f4"
+            }
+          },
+          "qty": "0.90000000",
+          "currency": "USD",
+          "to": [
+            {
+              "scope": {
+                "account": "acct-1",
+                "asset": "BNB"
+              },
+              "node": {
+                "origin": "f4",
+                "event": "f5"
+              },
+              "cost": "90.00"
+            }
+          ]
+        },
+        {
+          "event": "f5",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BNB"
+          },
+          "from": {
+            "node": {
+              "origin": "f4"
+            }
+          },
+          "qty": "0.10000000",
+          "currency": "USD",
+          "to": [
+            {
+              "proceeds": {
+                "account": "acct-1",
+                "asset": "BTC"
+              },
+              "cost": "10.00"
+            }
+          ]
+        },
+        {
+          "event": "f5",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BTC"
+          },
+          "from": {
+            "node": {
+              "origin": "f2",
+              "event": "t1"
+            }
+          },
+          "qty": "0.25000000",
+          "currency": "USD",
+          "to": [
+            {
+              "scope": {
+                "account": "acct-1",
+                "asset": "BTC"
+              },
+              "node": {
+                "origin": "f2",
+                "event": "f5"
+              },
+              "cost": "2500.00"
+            }
+          ]
+        },
+        {
+          "event": "f5",
+          "scope": {
+            "account": "acct-1",
+            "asset": "BTC"
+          },
+          "from": {
+            "node": {
+              "origin": "f2",
+              "event": "t1"
+            }
+          },
+          "qty": "0.25000000",
+          "currency": "USD",
+          "to": [
+            {
+              "realization": {
+                "account": "acct-1",
+                "asset": "BTC"
+              },
+              "cost": "2500.00"
+            }
+          ]
+        }
+      ],
+      "restated": []
+    }
+  }
+}

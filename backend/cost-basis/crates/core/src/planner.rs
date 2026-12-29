@@ -1367,9 +1367,11 @@ fn reorganization(
             plan.realize[r].proceeds = proceeds;
             plan.realize[r].override_valued = override_valued;
         }
-        // Weights on one denominator; nothing to receive the cost: it leaves tracking.
+        // Weights on one denominator; nothing to receive the cost: it leaves tracking. An output
+        // whose fraction is 0 still receives its share, 0, so the graph shows where it came from
+        // (§7.3); when every fraction is 0, the cost leaves tracking.
         let denominator: BigInt = receivers.iter().map(|(f, _)| f.denom().clone()).product();
-        let receivers: Vec<(BigInt, Vec<Route>)> = receivers
+        let mut receivers: Vec<(BigInt, Vec<Route>)> = receivers
             .into_iter()
             .map(|(f, routes)| {
                 (
@@ -1377,8 +1379,11 @@ fn reorganization(
                     routes,
                 )
             })
-            .filter(|(w, _)| w.is_positive())
             .collect();
+        if !receivers.is_empty() && !receivers.iter().any(|(w, _)| w.is_positive()) {
+            receivers.push((BigInt::from(1), vec![Route::External; origins.len()]));
+        }
+        plan.split_unknown |= !known;
         let mut spends = route_parts(scope, &parts, vec![(held.clone(), Route::Pending)]);
         for (part, spend) in parts.iter().zip(spends.iter_mut()) {
             let i = origins
