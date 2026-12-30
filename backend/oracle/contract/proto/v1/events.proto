@@ -1,0 +1,51 @@
+// The oracle's integration events (docs/architecture.md §7.1), maintained by oracle; ingest (the
+// pricer) reviews changes. The oracle keeps global price series and knows no tenant, so its events
+// are global: their envelope carries no tenant.
+
+syntax = "proto3";
+
+package zeretra.oracle.v1;
+
+import "bus/contract/proto/v1/catalog.proto";
+import "google/protobuf/timestamp.proto";
+
+// Candles stored for one series, announced from the oracle's candle table (its log). The candles
+// travel by claim-check: a batch of `candle/1` lines (contract/prices/, contract/vectors/README.md).
+// The event ID is "oracle:prices:{source}:{market}:{interval}:{first_position}-{last_position}",
+// and the key "{source}:{market}:{interval}", with the interval written 1m, 1h or 1d.
+message PricesObserved {
+  option (zeretra.bus.v1.event) = {
+    type: "prices.observed.v1"
+    version: "1.0.0"
+    key_kind: KEY_KIND_PRICE_SERIES
+    scope: SCOPE_GLOBAL
+    arrives: "0.1.0"
+    meaning: "The oracle stored these closed candles, or revisions of them, for one price series."
+  };
+
+  // The series: who quoted it, under which market symbol, at which interval.
+  string source = 1;
+  string market = 2;
+  Interval interval = 3;
+  // What the market prices, as global asset IDs: one unit of asset is worth a candle's price of quote.
+  string asset = 4;
+  string quote = 5;
+  // The batch's positions in the series' log: consecutive, the first and the last.
+  uint64 first_position = 6;
+  uint64 last_position = 7;
+  // The earliest and the latest open_time in the batch. A batch with revisions needn't be in
+  // open_time order, and a series may have gaps.
+  google.protobuf.Timestamp earliest_open_time = 8;
+  google.protobuf.Timestamp latest_open_time = 9;
+  // Where the batch is stored. A consumer checks it reads exactly batch_hash.
+  string batch_ref = 10;
+  // "sha256:c1:<hex>" (contract/vectors/README.md).
+  string batch_hash = 11;
+}
+
+enum Interval {
+  INTERVAL_UNSPECIFIED = 0;
+  INTERVAL_MINUTE = 1 [(zeretra.bus.v1.arrives) = "0.1.0"];
+  INTERVAL_HOUR = 2 [(zeretra.bus.v1.arrives) = "0.1.0"];
+  INTERVAL_DAY = 3 [(zeretra.bus.v1.arrives) = "0.1.0"];
+}

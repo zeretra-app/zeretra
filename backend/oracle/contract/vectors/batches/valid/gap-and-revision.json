@@ -1,0 +1,80 @@
+{
+  "description": "The next page: a gap (no 14:03 or 14:04 candle) is not an error, a revision of 14:01 sits between new candles, and a candle may be flat (open = high = low = close). Earliest open_time is the revision's.",
+  "batch": [
+    {
+      "schema_version": "candle/1",
+      "id": "oracle:mock:BTCUSD:1m:2026-03-02T14:05:00.000000Z:r1",
+      "position": "4",
+      "source": "mock",
+      "market": "BTCUSD",
+      "asset": "BTC",
+      "quote": "USD",
+      "interval": "1m",
+      "open_time": "2026-03-02T14:05:00.000000Z",
+      "open": "84266.00",
+      "high": "84280.00",
+      "low": "84250.00",
+      "close": "84251.25",
+      "revision": "1",
+      "fetched_at": "2026-03-02T14:07:00.500000Z",
+      "volume": "1.00000000"
+    },
+    {
+      "schema_version": "candle/1",
+      "id": "oracle:mock:BTCUSD:1m:2026-03-02T14:01:00.000000Z:r2",
+      "position": "5",
+      "source": "mock",
+      "market": "BTCUSD",
+      "asset": "BTC",
+      "quote": "USD",
+      "interval": "1m",
+      "open_time": "2026-03-02T14:01:00.000000Z",
+      "open": "84255.70",
+      "high": "84255.70",
+      "low": "84229.50",
+      "close": "84238.15",
+      "revision": "2",
+      "fetched_at": "2026-03-02T14:07:00.500000Z",
+      "volume": "2.04100000"
+    },
+    {
+      "schema_version": "candle/1",
+      "id": "oracle:mock:BTCUSD:1m:2026-03-02T14:06:00.000000Z:r1",
+      "position": "6",
+      "source": "mock",
+      "market": "BTCUSD",
+      "asset": "BTC",
+      "quote": "USD",
+      "interval": "1m",
+      "open_time": "2026-03-02T14:06:00.000000Z",
+      "open": "84251.25",
+      "high": "84251.25",
+      "low": "84251.25",
+      "close": "84251.25",
+      "revision": "1",
+      "fetched_at": "2026-03-02T14:07:00.500000Z",
+      "volume": "1.00000000"
+    }
+  ],
+  "expected": {
+    "valid": true,
+    "batch_hash": "sha256:c1:c5486caa8dfc10c6c4411357d3708436ca349167abdc24f7093e0039403dd610",
+    "event": {
+      "id": "oracle:prices:mock:BTCUSD:1m:4-6",
+      "key": "mock:BTCUSD:1m",
+      "scope": "global",
+      "payload": {
+        "source": "mock",
+        "market": "BTCUSD",
+        "interval": "INTERVAL_MINUTE",
+        "asset": "BTC",
+        "quote": "USD",
+        "firstPosition": "4",
+        "lastPosition": "6",
+        "earliestOpenTime": "2026-03-02T14:01:00Z",
+        "latestOpenTime": "2026-03-02T14:06:00Z",
+        "batchHash": "sha256:c1:c5486caa8dfc10c6c4411357d3708436ca349167abdc24f7093e0039403dd610"
+      }
+    }
+  }
+}

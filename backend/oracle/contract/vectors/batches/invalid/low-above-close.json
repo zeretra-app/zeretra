@@ -1,0 +1,64 @@
+{
+  "description": "Position 1's low (84256.00) is above its close (84255.70).",
+  "batch": [
+    {
+      "schema_version": "candle/1",
+      "id": "oracle:mock:BTCUSD:1m:2026-03-02T14:00:00.000000Z:r1",
+      "position": "1",
+      "source": "mock",
+      "market": "BTCUSD",
+      "asset": "BTC",
+      "quote": "USD",
+      "interval": "1m",
+      "open_time": "2026-03-02T14:00:00.000000Z",
+      "open": "84250.10",
+      "high": "84262.00",
+      "low": "84256.00",
+      "close": "84255.70",
+      "revision": "1",
+      "fetched_at": "2026-03-02T14:03:01.000000Z",
+      "volume": "3.51200000"
+    },
+    {
+      "schema_version": "candle/1",
+      "id": "oracle:mock:BTCUSD:1m:2026-03-02T14:01:00.000000Z:r1",
+      "position": "2",
+      "source": "mock",
+      "market": "BTCUSD",
+      "asset": "BTC",
+      "quote": "USD",
+      "interval": "1m",
+      "open_time": "2026-03-02T14:01:00.000000Z",
+      "open": "84255.70",
+      "high": "84255.70",
+      "low": "84230.00",
+      "close": "84238.15",
+      "revision": "1",
+      "fetched_at": "2026-03-02T14:03:01.000000Z",
+      "volume": "2.04000000"
+    },
+    {
+      "schema_version": "candle/1",
+      "id": "oracle:mock:BTCUSD:1m:2026-03-02T14:02:00.000000Z:r1",
+      "position": "3",
+      "source": "mock",
+      "market": "BTCUSD",
+      "asset": "BTC",
+      "quote": "USD",
+      "interval": "1m",
+      "open_time": "2026-03-02T14:02:00.000000Z",
+      "open": "84238.15",
+      "high": "84270.40",
+      "low": "84238.15",
+      "close": "84266.00",
+      "revision": "1",
+      "fetched_at": "2026-03-02T14:03:01.000000Z",
+      "volume": "4.75510000"
+    }
+  ],
+  "expected": {
+    "valid": false,
+    "problem": "low_above_open_or_close",
+    "at": "1"
+  }
+}

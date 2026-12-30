@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zeretra:oracle:candle:1",
+  "title": "candle/1",
+  "description": "One closed candle of a global price series (docs/architecture.md §7.1): over [open_time, open_time + interval), one unit of asset traded at open, high, low and close of quote. Stored once and never changed; other values for the same candle are its next revision. The checks a schema can't express are in contract/vectors/README.md.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "candle/1"
+    },
+    "id": {
+      "description": "oracle:{source}:{market}:{interval}:{open_time}:r{revision}. Built from the fields, never parsed.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "position": {
+      "description": "Its place in the series' log, from 1, as a decimal integer string.",
+      "$ref": "#/$defs/counter"
+    },
+    "source": {
+      "description": "Who quoted it: the oracle's name for the source.",
+      "type": "string",
+      "pattern": "^[a-z0-9_]{1,64}$"
+    },
+    "market": {
+      "description": "The source's own symbol for the market, as it gives it.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "asset": {
+      "description": "The global asset the market prices.",
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "quote": {
+      "description": "The global asset the prices are in. Not the asset.",
+      "$ref": "urn:zeretra:facts:common#/$defs/asset"
+    },
+    "interval": {
+      "enum": ["1m", "1h", "1d"]
+    },
+    "open_time": {
+      "description": "When the candle opens, aligned to its interval in UTC.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    },
+    "open": {
+      "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+    },
+    "high": {
+      "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+    },
+    "low": {
+      "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+    },
+    "close": {
+      "$ref": "urn:zeretra:facts:common#/$defs/positive_quantity"
+    },
+    "volume": {
+      "description": "How much of asset traded, when the source says.",
+      "$ref": "urn:zeretra:facts:common#/$defs/quantity"
+    },
+    "revision": {
+      "description": "1 for the first values stored, then one more for each different set of values the source later gave.",
+      "$ref": "#/$defs/counter"
+    },
+    "fetched_at": {
+      "description": "When the oracle fetched these values. At or after the candle's close.",
+      "$ref": "urn:zeretra:facts:common#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "position",
+    "source",
+    "market",
+    "asset",
+    "quote",
+    "interval",
+    "open_time",
+    "open",
+    "high",
+    "low",
+    "close",
+    "revision",
+    "fetched_at"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "counter": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$",
+      "maxLength": 20
+    }
+  }
+}

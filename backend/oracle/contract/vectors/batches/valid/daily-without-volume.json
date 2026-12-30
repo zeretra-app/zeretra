@@ -1,0 +1,43 @@
+{
+  "description": "One 1d FX candle with no volume: volume is optional, and a day opens at 00:00 UTC.",
+  "batch": [
+    {
+      "schema_version": "candle/1",
+      "id": "oracle:mock:EURUSD:1d:2026-03-02T00:00:00.000000Z:r1",
+      "position": "1",
+      "source": "mock",
+      "market": "EURUSD",
+      "asset": "EUR",
+      "quote": "USD",
+      "interval": "1d",
+      "open_time": "2026-03-02T00:00:00.000000Z",
+      "open": "1.08412",
+      "high": "1.08730",
+      "low": "1.08105",
+      "close": "1.08655",
+      "revision": "1",
+      "fetched_at": "2026-03-03T00:00:05.000000Z"
+    }
+  ],
+  "expected": {
+    "valid": true,
+    "batch_hash": "sha256:c1:b1b87ba190901300d06395f7f4091b08c51f8e2d68f1006e02f72790adfab900",
+    "event": {
+      "id": "oracle:prices:mock:EURUSD:1d:1-1",
+      "key": "mock:EURUSD:1d",
+      "scope": "global",
+      "payload": {
+        "source": "mock",
+        "market": "EURUSD",
+        "interval": "INTERVAL_DAY",
+        "asset": "EUR",
+        "quote": "USD",
+        "firstPosition": "1",
+        "lastPosition": "1",
+        "earliestOpenTime": "2026-03-02T00:00:00Z",
+        "latestOpenTime": "2026-03-02T00:00:00Z",
+        "batchHash": "sha256:c1:b1b87ba190901300d06395f7f4091b08c51f8e2d68f1006e02f72790adfab900"
+      }
+    }
+  }
+}

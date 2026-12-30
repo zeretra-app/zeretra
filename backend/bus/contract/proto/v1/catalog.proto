@@ -1,0 +1,58 @@
+// The event catalog (docs/architecture.md §4.1), maintained by bus. Each integration event type is a
+// message in its publisher's contract (backend/<owner>/contract/proto/v<N>/events.proto), marked
+// with the `event` option below; a repo-level check reads every contract's marked messages as one
+// catalog, and the hub validates publishes against it. The owner is the service whose contract the
+// message lives in: it isn't repeated here.
+
+syntax = "proto3";
+
+package zeretra.bus.v1;
+
+import "google/protobuf/descriptor.proto";
+
+// One catalog entry.
+message EventType {
+  // "name.vN": a breaking change, or a change of meaning, is a new type.
+  string type = 1;
+  // Semver of the payload schema. Its major is the N of the type; a minor adds optional fields, a
+  // patch only clarifies.
+  string version = 2;
+  // Which entity's ID the event is keyed by. An event keyed any other way is refused.
+  KeyKind key_kind = 3;
+  Scope scope = 4;
+  // The release the type arrives in: subscribers may read it from then, the owner publishes it
+  // from the next release.
+  string arrives = 5;
+  // What the event states, in one sentence.
+  string meaning = 6;
+}
+
+// Every enum is open: each value records the release it arrives in, and readers learn a value one
+// release before writers may emit it.
+enum KeyKind {
+  KEY_KIND_UNSPECIFIED = 0;
+  KEY_KIND_BOOK = 1 [(arrives) = "0.1.0"];
+  KEY_KIND_USER = 2 [(arrives) = "0.1.0"];
+  KEY_KIND_ACCOUNT = 3 [(arrives) = "0.1.0"];
+  // A global price series: "{source}:{market}:{interval}".
+  KEY_KIND_PRICE_SERIES = 4 [(arrives) = "0.1.0"];
+}
+
+enum Scope {
+  SCOPE_UNSPECIFIED = 0;
+  // The envelope carries the event's tenant; consumers set their tenant context from it.
+  SCOPE_TENANT = 1 [(arrives) = "0.1.0"];
+  // Global data that holds no tenant's (docs/architecture.md §10.3): the envelope's tenant is
+  // empty. The hub refuses either the other way round.
+  SCOPE_GLOBAL = 2 [(arrives) = "0.1.0"];
+}
+
+extend google.protobuf.MessageOptions {
+  // Marks a message as an integration event type's payload.
+  EventType event = 50100;
+}
+
+extend google.protobuf.EnumValueOptions {
+  // The release an enum value arrives in. Every value but the zero one has it.
+  string arrives = 50101;
+}

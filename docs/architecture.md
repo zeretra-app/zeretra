@@ -65,7 +65,7 @@
 
 ### 4.1 Integration event contracts
 
-Each event type is described in the **event catalog**. Each entry lives in its publisher's contract (`backend/<owner>/contract/proto/v<N>/events.proto`, §11), and a repo-level check reads them all as one catalog:
+Each event type is described in the **event catalog**. Each entry lives in its publisher's contract (`backend/<owner>/contract/proto/v<N>/events.proto`, §11), as the `zeretra.bus.v1.event` option on the payload's message (`bus/contract/proto/v1/catalog.proto`), and a repo-level check reads them all as one catalog. Enum values record their arrival with the `arrives` option beside it:
 
 | Field | Meaning |
 |---|---|
@@ -447,7 +447,7 @@ zeretra/
 │       └── contract/
 │           ├── proto/v1/         # PricesObserved
 │           ├── prices/           # the candle batch's JSON Schema
-│           └── vectors/          # candle IDs, checks, the mock's aggregation
+│           └── vectors/          # batches: their hash and event, or why they're refused
 ├── web-app/              # generates its client from backend/*/contract/openapi/
 ├── landing-page/
 ├── deploy/               # deployment config, including the gateway
@@ -515,6 +515,7 @@ Rules nobody checks erode. Following flagwise:
 | 34 | The pricer's rule `oracle_price@1`: the candle that contains the event, at the finest interval stored, from the first source on the pair's preference list; its close; no chaining; a better candle replaces the old observation with a `Retract` | containing-only keeps a gap a gap, as decision 68 wants; one source per pair because two at one rank would always conflict; chaining would choose a path, which `cost-basis-model.md` §9.2 leaves to a writer's explicit rule | the nearest earlier candle (a stale price used silently); averaging sources; chaining through a stablecoin, or reading USDT as USD; keeping both observations when a better one arrives (they'd conflict) |
 | 35 | The first source is a deterministic mock of a generic exchange API: candles as a pure function of seed, market and time, coarser ones aggregated from 1m, fixtures and faults on demand; never built into or started in production | the whole flow is buildable and testable before a real source is chosen; determinism makes its output vectors; agreement between intervals makes coarse fallbacks testable | a random or clock-driven mock (unrepeatable); a copy of a real exchange's wire format (ties the mock to one venue); a mock that can be switched on in production |
 | 36 | The `exchange` observer means the price of the venue the event happened on; any other price the oracle fetches, from an exchange or not, is `oracle` | the ranks (`cost-basis-model.md` decision 69) separate the event's own market from the market in general; a Binance ticker pricing a Kraken trade says nothing about Kraken | `exchange` for any price fetched from an exchange (an oracle fed by venues would outrank itself) |
+| 37 | Catalog entries are Protobuf options on each payload message (`type`, `version`, `key_kind`, `scope`, `arrives`, `meaning`), and enum values carry an `arrives` option; both defined in bus's `catalog.proto`. The owner is the contract the message lives in | the entry sits beside the schema it describes, so the two can't drift; compiled descriptors carry it to the hub and the checks with no second parser; key kinds and scopes are open enums like any other | a separate catalog file per contract (a second place to keep in step); comments (no check can read them); an `owner` field (it would repeat the path, and could disagree with it) |
 
 ## 14. Open and deferred
 

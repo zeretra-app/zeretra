@@ -1,0 +1,17 @@
+{
+  "schema_version": "candle/1",
+  "id": "oracle:mock:EURUSD:1d:2026-03-02T00:00:00.000000Z:r1",
+  "position": "1",
+  "source": "mock",
+  "market": "EURUSD",
+  "asset": "EUR",
+  "quote": "USD",
+  "interval": "1d",
+  "open_time": "2026-03-02T00:00:00.000000Z",
+  "open": "1.08412",
+  "high": "1.08730",
+  "low": "1.08105",
+  "close": "1.08655",
+  "revision": "1",
+  "fetched_at": "2026-03-03T00:00:05.000000Z"
+}

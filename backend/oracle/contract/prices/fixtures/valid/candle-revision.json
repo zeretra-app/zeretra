@@ -1,0 +1,18 @@
+{
+  "schema_version": "candle/1",
+  "id": "oracle:mock:BTCUSD:1m:2026-03-02T14:01:00.000000Z:r2",
+  "position": "5",
+  "source": "mock",
+  "market": "BTCUSD",
+  "asset": "BTC",
+  "quote": "USD",
+  "interval": "1m",
+  "open_time": "2026-03-02T14:01:00.000000Z",
+  "open": "84255.70",
+  "high": "84255.70",
+  "low": "84229.50",
+  "close": "84238.15",
+  "revision": "2",
+  "fetched_at": "2026-03-02T14:07:00.500000Z",
+  "volume": "2.04100000"
+}

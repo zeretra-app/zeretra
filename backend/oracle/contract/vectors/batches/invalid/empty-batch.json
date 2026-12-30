@@ -1,0 +1,8 @@
+{
+  "description": "A batch with no candles: nothing to announce.",
+  "batch": [],
+  "expected": {
+    "valid": false,
+    "problem": "empty_batch"
+  }
+}

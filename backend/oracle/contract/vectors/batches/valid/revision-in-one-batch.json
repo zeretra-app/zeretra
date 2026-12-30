@@ -1,0 +1,62 @@
+{
+  "description": "A candle and its revision in one batch: the source answered differently between two fetches before either was published.",
+  "batch": [
+    {
+      "schema_version": "candle/1",
+      "id": "oracle:mock:BTCUSD:1m:2026-03-02T14:08:00.000000Z:r1",
+      "position": "7",
+      "source": "mock",
+      "market": "BTCUSD",
+      "asset": "BTC",
+      "quote": "USD",
+      "interval": "1m",
+      "open_time": "2026-03-02T14:08:00.000000Z",
+      "open": "84251.25",
+      "high": "84260.00",
+      "low": "84240.00",
+      "close": "84259.00",
+      "revision": "1",
+      "fetched_at": "2026-03-02T14:09:00.000000Z",
+      "volume": "1.00000000"
+    },
+    {
+      "schema_version": "candle/1",
+      "id": "oracle:mock:BTCUSD:1m:2026-03-02T14:08:00.000000Z:r2",
+      "position": "8",
+      "source": "mock",
+      "market": "BTCUSD",
+      "asset": "BTC",
+      "quote": "USD",
+      "interval": "1m",
+      "open_time": "2026-03-02T14:08:00.000000Z",
+      "open": "84251.25",
+      "high": "84261.00",
+      "low": "84240.00",
+      "close": "84259.50",
+      "revision": "2",
+      "fetched_at": "2026-03-02T14:09:30.000000Z",
+      "volume": "1.00000000"
+    }
+  ],
+  "expected": {
+    "valid": true,
+    "batch_hash": "sha256:c1:b02e5d2f71c4b4e4b9bd5ab08503d9f741058098f27099952b3d610760d95a52",
+    "event": {
+      "id": "oracle:prices:mock:BTCUSD:1m:7-8",
+      "key": "mock:BTCUSD:1m",
+      "scope": "global",
+      "payload": {
+        "source": "mock",
+        "market": "BTCUSD",
+        "interval": "INTERVAL_MINUTE",
+        "asset": "BTC",
+        "quote": "USD",
+        "firstPosition": "7",
+        "lastPosition": "8",
+        "earliestOpenTime": "2026-03-02T14:08:00Z",
+        "latestOpenTime": "2026-03-02T14:08:00Z",
+        "batchHash": "sha256:c1:b02e5d2f71c4b4e4b9bd5ab08503d9f741058098f27099952b3d610760d95a52"
+      }
+    }
+  }
+}
