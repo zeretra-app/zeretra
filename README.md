@@ -2,8 +2,6 @@
 
 A portfolio and trading tracker.
 
-**Status:** design phase, with an engine-first scaffold. Nothing is implemented yet.
-
 ## Layout
 
 ```
