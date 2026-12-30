@@ -1,0 +1,9 @@
+[package]
+name = "zeretra-oracle-source"
+description = "What the oracle asks of a price source: markets, and pages of raw candles."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/contract"]
+members = ["crates/contract", "crates/source", "crates/mock"]
 
 [workspace.package]
 version = "0.0.0"
@@ -9,6 +9,8 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+zeretra-oracle-source = { path = "crates/source" }
+proptest = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"

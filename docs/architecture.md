@@ -213,10 +213,11 @@ ledger:  accepts the PriceObservation facts like any others
 #### The mock source
 
 - **The first `PriceSource`,** standing in for an exchange's public market data until real sources are chosen. It behaves like a generic exchange API (market symbols, pages, a forming last candle), not like any real exchange's wire format.
-- **Deterministic:** a 1m candle is a pure function of (seed, market, `open_time`), a random walk in exact integers driven by a hash, never by a clock or a generator's state. Coarser candles are aggregated from 1m ones, so the intervals agree: the open is the first minute's, the close the last minute's, high and low the extremes, volumes summed.
+- **Deterministic:** the price at any time is a pure function of (seed, market, time): a base price plus hashed noise at a month's, a day's, an hour's and a minute's scale, interpolated linearly in exact integers, never driven by a clock or a generator's state. So any candle is computed directly, without replaying the minutes before it. It's bounded and moves around its base rather than drifting like a random walk: enough to test with, not a model of a market. Coarser candles are aggregated from 1m ones, so the intervals agree: the open is the first minute's, the close the last minute's, high and low the extremes, volumes summed.
+- **The time is told, not read:** the mock answers as of the time a test sets. A candle not yet closed is forming: what's happened so far, inside the range it will close with.
 - **Fixture mode:** candles read from files, for golden vectors and hand-worked cases.
 - **Faults on demand:** gaps, a forming last candle, page limits, repeated and out-of-order rows, a revised candle, rate limits and errors, so each is tested on the oracle's side.
-- **Never in production:** it's behind a build feature release builds don't enable, and the oracle refuses to start with it under a production configuration. Mock prices in a real book would be invented numbers shown as real.
+- **Never in production:** it's its own crate (`crates/mock`), which the oracle's server will take only behind a build feature release builds don't enable, refusing it under a production configuration. Mock prices in a real book would be invented numbers shown as real.
 
 #### The pricer (ingest)
 

@@ -1,0 +1,13 @@
+[package]
+name = "zeretra-oracle-mock"
+description = "A deterministic mock exchange, the oracle's first price source. Never in production."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+zeretra-oracle-source.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
