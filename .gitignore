@@ -3,3 +3,6 @@
 .env
 .env.*
 !.env.example
+
+# Local assistant instructions, kept out of the repo
+CLAUDE.md
