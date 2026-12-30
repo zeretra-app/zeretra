@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: **draft for review** (2026-12-11). Captures the system architecture as settled in discussion. The cost-basis engine's own model is in [`cost-basis-model.md`](cost-basis-model.md). Items marked **Open** or **Deferred** aren't decided.
+> Status: **draft for review** (2026-12-29). Captures the system architecture as settled in discussion. The cost-basis engine's own model is in [`cost-basis-model.md`](cost-basis-model.md). Items marked **Open** or **Deferred** aren't decided.
 
 ## 1. Overview
 
@@ -27,9 +27,9 @@
 | Service | Responsibility |
 |---|---|
 | **ledger** | system of record for facts, elections, checkpoints and period closes. Owns books and recomputation jobs. Serves results |
-| **ingest** | exchange and wallet adapters, raw source data, reconciliation, matchers (transfer links, Smart Spec ID). Proposes facts |
+| **ingest** | exchange and wallet adapters, raw source data, reconciliation, matchers (transfer links, Smart Spec ID), the pricer (§7.1). Proposes facts |
 | **cost-basis** | the stateless engine. Computes a book from its input and announces the result |
-| **oracle** | price observations (later) |
+| **oracle** | global market price series: fetches, stores and announces them (§7.1). Knows no tenant |
 | **bus** | the hub: the member protocol, plus the backbone behind it |
 
 **Open:** who owns pushing updates to clients (SSE or WebSocket through the gateway: `ledger`, or a small notifier service), and whether an `identity` service exists at all (§2).
@@ -72,7 +72,8 @@ Each event type is described in the **event catalog**. Each entry lives in its p
 | name with its major version | e.g. `book.computed.v1`. A breaking change, or a change of meaning, is a **new type**, published alongside the old one for as long as consumers need it |
 | version | semver of the schema. A minor version adds optional fields; a patch only clarifies |
 | **owner** | the **one** service that publishes it, and in whose contract it lives |
-| **key kind** | which entity's ID the event is keyed by (e.g. book, user, account), from a fixed list. An event keyed any other way is refused |
+| **key kind** | which entity's ID the event is keyed by (e.g. book, user, account, price_series), from a fixed list. An event keyed any other way is refused |
+| **scope** | `tenant` or `global`. A tenant event carries its tenant; a global one (prices, §7.1) carries none. The hub refuses either the other way round |
 | meaning | what the event states |
 | schema | the payload, as a Protobuf message |
 
@@ -81,7 +82,7 @@ Each event type is described in the **event catalog**. Each entry lives in its p
 **Evolution rules:**
 - Consumers ignore fields they don't know.
 - **Open enums:** every enum records the release each value arrived in. Readers learn a value one release before writers may emit it, so a consumer one release behind never meets an unknown value.
-- **Every event carries its tenant and actor** in the envelope (§10).
+- **Every event carries its actor, and every tenant event its tenant,** in the envelope (§10). A global event's tenant is empty, never a stand-in ID.
 - **Payloads are IDs and references, not personal data** (`cost-basis-model.md` D14). Large inputs and outputs travel by **claim-check**: the event carries a reference to stored data, never the data itself.
 - **Event IDs are deterministic,** derived from what the event describes (source IDs, fact IDs, input hashes), never random. This is what makes reliable publishing possible without a shared outbox (§6).
 
@@ -153,8 +154,8 @@ Changing a service's state and publishing an event can't happen in one transacti
 
 | Pattern | How it works | Used by |
 |---|---|---|
-| **1. Publish, then commit, with deterministic IDs** | after a crash, the service redoes the work from its last durable position, produces the same events with the same IDs, and the hub drops the duplicates | **ingest** (fact IDs from source IDs; the sync cursor advances only after a successful publish), **oracle** (IDs from asset, quote, time and source) |
-| **2. The state table as the log** | append-only state already is an ordered log. A publisher sends rows past the last published position, then advances the position | **ledger** (the facts table; results stored with versions) |
+| **1. Publish, then commit, with deterministic IDs** | after a crash, the service redoes the work from its last durable position, produces the same events with the same IDs, and the hub drops the duplicates | **ingest** (fact IDs from source IDs; the sync cursor advances only after a successful publish) |
+| **2. The state table as the log** | append-only state already is an ordered log. A publisher sends rows past the last published position, then advances the position | **ledger** (the facts table; results stored with versions), **oracle** (the candle table: a source can answer differently on a retry, so a redone fetch wouldn't reproduce its events, §7.1) |
 | **3. Ack only after publishing** | a stateless consumer publishes its result, then acks. A crash before the ack means redelivery and a repeat | **cost-basis** |
 
 A service needs an outbox (which is then simply its internal bus, §4) **only when its events can't be re-derived** from its own durable state. That's a case to justify, not the default.
@@ -184,6 +185,53 @@ ledger:      accepts the result only if input_hash is still the book's latest �
 - **Stale results are discarded:** if new facts arrived while the compute ran, the result's `input_hash` no longer matches, and the next coalesced job covers it.
 - **Version skew** (`cost-basis-model.md` §3.3): writers never emit a fact kind version before the release after it arrives, so the engine normally understands every bundle. The `manifest` lists the bundle's fact kind versions. If the engine still meets one it doesn't support (a rollback, a skipped release), it checks the manifest before reading the bundle and answers `status: unsupported_input` with **no output**. ledger then marks the book **`waiting_for_engine`**, and the user sees "calculation waiting for an update" rather than a wrong or partial result. When ledger first sees a `BookComputed` from a newer engine version, it publishes the waiting books again.
 - **Deferred:** an `engine.capabilities.v1` event, letting ledger check a manifest before publishing. The static rule makes it unnecessary for now.
+
+### 7.1 Prices: the oracle and the pricer
+
+The engine reads a price only for the event it names (`cost-basis-model.md` §9.2, decision 68), and the oracle's prices are global, holding no tenant data (§10.3). So pricing is split in two. **The oracle** keeps global price series and knows no tenant. **The pricer,** in ingest, decides which price values which event, and proposes that as a fact.
+
+```
+oracle:  fetches closed candles from its sources → stores them, append-only → publishes PricesObserved { series, range, batch_ref, batch_hash }
+ingest:  pricer, on FactsAccepted or PricesObserved → finds events that need a price → applies its rule → stores a batch → FactsProposed
+ledger:  accepts the PriceObservation facts like any others
+```
+
+#### The oracle
+
+- **Sources sit behind a `PriceSource` interface:** list a source's markets, and fetch a market's candles for an interval and a time range, in pages. A venue's public market data, an aggregator and an FX feed are each one adapter.
+- **Candles, not ticks:** `{ source, market, asset, quote, interval, open_time, open, high, low, close, volume }`, at 1m, 1h or 1d. Every number is an exact decimal string, read from the source's raw text, never through floating point. A source that sends JSON numbers is read with its digits kept.
+- **Only closed candles are stored.** A candle still forming changes until it closes, so the oracle fetches up to the last closed one.
+- **Markets map to asset IDs per source:** a table maps a source's market symbol (`BTCUSDT`) to a global asset and quote (D5). Unmapped markets are ignored. **No implied equivalence:** USDT isn't USD, and a series is stored for the pair the source actually quotes.
+- **Checked before stored:** prices positive, `low ≤ open, close ≤ high`, `open_time` aligned to the interval and inside the requested range, no repeated `open_time`. A failing page is refused whole, the series stops, and an operator is alerted. Nothing is repaired or partly stored.
+- **What's fetched is configuration:** a universe of (source, market, interval) with a start date, and a cursor per series, advanced in the same transaction that stores the page. A new series backfills from its start date, then follows. **Tenants' activity never decides what's fetched,** so the oracle's requests to providers reveal nothing about anyone's trades.
+- **A stored candle never changes.** If a later fetch (an overlap, a re-backfill) returns other values for a closed candle, they're stored as its next **revision**, announced, and alerted: a source rewriting its history is rare and worth seeing.
+- **Candle IDs come from what they describe:** `oracle:{source}:{market}:{interval}:{open_time}:r{revision}`.
+- **The candle table is the log** (§6, pattern 2). Pattern 1 doesn't fit: a source can answer differently on a retry, so redoing a fetch after a crash could publish the same event ID with other prices. The hub would drop it as a repeat, and the oracle's storage and its consumers would disagree. Storing first and publishing from the log means every published batch is what's stored.
+- **`prices.observed.v1`,** owned by oracle, keyed by `price_series` (`{source}:{market}:{interval}`), and **global**: no tenant (§4.1). The payload holds the series, asset, quote, the range covered, the candle count, `batch_ref` and `batch_hash`. The batch is the candles as `c1` JSON lines, described by a JSON Schema in oracle's contract. The event ID is `oracle:prices:{series}:{first log position}-{last}`.
+- **Credentials:** provider keys are service credentials (§9.7). The oracle holds no user's.
+
+#### The mock source
+
+- **The first `PriceSource`,** standing in for an exchange's public market data until real sources are chosen. It behaves like a generic exchange API (market symbols, pages, a forming last candle), not like any real exchange's wire format.
+- **Deterministic:** a 1m candle is a pure function of (seed, market, `open_time`), a random walk in exact integers driven by a hash, never by a clock or a generator's state. Coarser candles are aggregated from 1m ones, so the intervals agree: the open is the first minute's, the close the last minute's, high and low the extremes, volumes summed.
+- **Fixture mode:** candles read from files, for golden vectors and hand-worked cases.
+- **Faults on demand:** gaps, a forming last candle, page limits, repeated and out-of-order rows, a revised candle, rate limits and errors, so each is tested on the oracle's side.
+- **Never in production:** it's behind a build feature release builds don't enable, and the oracle refuses to start with it under a production configuration. Mock prices in a real book would be invented numbers shown as real.
+
+#### The pricer (ingest)
+
+- **Runs on `FactsAccepted`** (new events may need a price; ledger publishes it for facts written through its API too) **and on `PricesObserved`** (a price may fill a gap). It keeps which events wait for which series and time, as internal, tenant-partitioned state.
+- **Which events:** those the engine prices (`cost-basis-model.md` §9.2). First `Exchange` and `Income`, then the basis conversions (opening balances, transfers in with a declared cost, positive adjustments), a `ReportingCurrency` election's rate and a `Reorganization`'s cash.
+- **In which currencies:** every reporting currency of the tenant's books. ledger announces them when they change (an event to be added to its contract), and ingest keeps a local copy. Facts don't depend on the book, so one observation serves every book in its currency.
+- **Which sides:** each side of an exchange that isn't the quote. The engine prefers the received side within a rank and falls back to the given side (§9.2), so pricing both costs nothing and covers a received asset with no series.
+- **Rule `oracle_price@1`,** for an event at `occurred_at` and a pair (asset, quote): the candle that **contains** `occurred_at`, at the finest interval stored (1m, then 1h, then 1d), from the first source on the pair's **source preference list** that has one; its **close**. A series quoted the other way round (quote in asset) is used as it is: the engine reads a price either way. Otherwise nothing is proposed.
+  - **Containing, never nearest:** no earlier or later candle stands in. A gap stays a gap, the engine reports `missing_price`, and the user sees it (decision 68's reasoning).
+  - **One source per pair.** Two sources at the oracle rank disagree by at least their spread, and the engine would call that `conflicting_prices` and use neither (§9.2). The preference list is versioned configuration.
+  - **No chaining:** ABC/USDT and USDT/USD aren't multiplied, and USDT isn't read as USD. A derived price, if one is ever wanted, is a new rule version.
+  - **A coarse candle is a weaker price:** a daily close for a morning trade can be far off. The interval is in the fact's `source`, so reporters can show it and users can override it. It's better than no price, but not as good as a minute's.
+- **The fact:** `PriceObservation { asset, quote, price: the close, observer: oracle, for_event, occurred_at: the candle's close time }`, with `source: oracle:{source}:{interval}`, rule `oracle_price@1`, and the ID `pricer:{for_event}:{candle ID}`.
+- **A better candle replaces, never adds:** when a finer candle or a revision arrives for a priced event, the pricer proposes the new observation and a `Retract` of the old one in one batch. An event never has two live oracle observations for one pair, which would conflict.
+- **The observer is always `oracle`,** even when the source is an exchange. `exchange` is the price of the venue the event happened on, which that venue's connector records (decision 36; `cost-basis-model.md` decision 145).
 
 ## 8. No coupling between services
 
@@ -309,7 +357,7 @@ ingest does two kinds of work with very different risk: **handling untrusted inp
 | **Storage** | **tenant data is protected at the storage layer, not only by application filters.** Each service chooses its storage, but must meet this requirement. **Reference implementation:** Postgres row-level security on every tenant table, with the tenant set per transaction |
 | **Database roles** (reference) | **owner** for migrations only; **runtime**, which can't bypass row-level security; **system** for explicitly cross-tenant work (retention purges, the erasure saga), used rarely and audited |
 | **Object storage** | tenant-prefixed paths. Claim-check references are unguessable, and a consumer checks that a reference's tenant matches the event's tenant before reading |
-| **Bus** | every event envelope carries its **tenant** and **actor**. Consumers set their tenant context from it |
+| **Bus** | every event envelope carries its **actor**, and every tenant event its **tenant**. Consumers set their tenant context from it. Global events (§4.1) carry no tenant and hold no tenant data |
 | **Compute** | a cost-basis job is one book, so one tenant. Jobs never mix tenants |
 | **Encryption** | the per-tenant data key (`cost-basis-model.md` D13): one tenant's ciphertext can't be read with another's key |
 | **Caches** | the tenant ID is part of every cache key |
@@ -396,6 +444,10 @@ zeretra/
 │   │       ├── vectors/          # golden vectors
 │   │       └── proto/v1/         # BookComputed
 │   └── oracle/
+│       └── contract/
+│           ├── proto/v1/         # PricesObserved
+│           ├── prices/           # the candle batch's JSON Schema
+│           └── vectors/          # candle IDs, checks, the mock's aggregation
 ├── web-app/              # generates its client from backend/*/contract/openapi/
 ├── landing-page/
 ├── deploy/               # deployment config, including the gateway
@@ -455,6 +507,14 @@ Rules nobody checks erode. Following flagwise:
 | 26 | Facts maintained by cost-basis; the `c1` encoding by ledger | the engine decides what a fact means and must support a change first; ledger hashes and stores facts, and the encoding is independent of fact kinds | facts owned by their writer (several writers per kind, and writers can't change a fact before the engine supports it); facts in a neutral folder |
 | 27 | `backend/` as the Protobuf include root; package declared in the file, not mirrored in folders | the service folder already makes import paths unique, so `zeretra/<service>/` folders would only repeat it | the conventional `zeretra/<service>/v1/` nesting (`buf`'s directory rule) |
 | 28 | Facts reach ledger as a stored batch, `FactsProposed` → `FactsAccepted` | the same claim-check pattern as books; facts never travel in events | facts in event payloads |
+| 29 | Pricing split in two: the oracle keeps global price series; a pricer in ingest binds a price to an event and proposes it as a `PriceObservation` | the engine reads a price only for the event it names (`cost-basis-model.md` decision 68), and prices are global data that hold no tenant's; choosing a price for an event is a matcher's kind of work, beside transfer links and Smart Spec ID | the oracle reading tenants' events (tenant data in a global service, and its provider requests would follow users' trades); the pricer in ledger (ledger accepts and stores facts, it doesn't propose them); the engine picking a price by time (rejected by decision 68) |
+| 30 | The oracle publishes from its candle table (pattern 2), not by redoing work with deterministic IDs (pattern 1) | a source can answer differently on a retry, so after a crash a redone fetch could publish a known event ID with other prices: the hub drops it, and storage and consumers disagree. Publishing what's stored can't | pattern 1, which §6 first gave the oracle |
+| 31 | Only closed candles are stored; a stored candle never changes, and different values for it are its next revision, announced and alerted | a forming candle isn't a price yet; every published price stays reproducible; a source rewriting history is rare and should be seen | storing forming candles; overwriting in place; ignoring a source's corrections |
+| 32 | An event type's scope is `tenant` or `global`; a global event's tenant is empty, and the hub refuses either mismatch | prices belong to no tenant, and an empty tenant can't pass for one | a stand-in "global" tenant ID (it would look like a tenant and pass tenant checks); a copy of every price event per tenant |
+| 33 | The oracle fetches a configured universe of series, never on a tenant's demand | its requests to outside providers then reveal nothing about anyone's trades, and the work is bounded | fetching what tenants' events need (deferred, §14: it leaks timing to providers unless widened to whole days) |
+| 34 | The pricer's rule `oracle_price@1`: the candle that contains the event, at the finest interval stored, from the first source on the pair's preference list; its close; no chaining; a better candle replaces the old observation with a `Retract` | containing-only keeps a gap a gap, as decision 68 wants; one source per pair because two at one rank would always conflict; chaining would choose a path, which `cost-basis-model.md` §9.2 leaves to a writer's explicit rule | the nearest earlier candle (a stale price used silently); averaging sources; chaining through a stablecoin, or reading USDT as USD; keeping both observations when a better one arrives (they'd conflict) |
+| 35 | The first source is a deterministic mock of a generic exchange API: candles as a pure function of seed, market and time, coarser ones aggregated from 1m, fixtures and faults on demand; never built into or started in production | the whole flow is buildable and testable before a real source is chosen; determinism makes its output vectors; agreement between intervals makes coarse fallbacks testable | a random or clock-driven mock (unrepeatable); a copy of a real exchange's wire format (ties the mock to one venue); a mock that can be switched on in production |
+| 36 | The `exchange` observer means the price of the venue the event happened on; any other price the oracle fetches, from an exchange or not, is `oracle` | the ranks (`cost-basis-model.md` decision 69) separate the event's own market from the market in general; a Binance ticker pricing a Kraken trade says nothing about Kraken | `exchange` for any price fetched from an exchange (an oracle fed by venues would outrank itself) |
 
 ## 14. Open and deferred
 
@@ -464,3 +524,9 @@ Rules nobody checks erode. Following flagwise:
 4. **Open:** generating one public API spec per release from the services' `contract/openapi/` folders.
 5. **Deferred to the first DEX integration:** how self-custody (DEX) wallets are tracked: which chains, xpubs vs. address lists, how on-chain activity becomes facts, and whether it stays an adapter inside `ingest`. It's ingestion work: the engine and the fact model already cover the concepts it needs.
 6. **Open (from the flagwise comparison):** each service's internal layout; shared primitives such as an injected clock; timers; health and readiness checks; test suites for the services.
+7. **Deferred:** the oracle fetching on demand, for pairs and dates tenants' events need (decision 33). If it comes, requests are widened to whole UTC days, so a provider can't read a trade's minute from them.
+8. **Deferred:** outlier checks on candles (a wick, a fat-finger print). The rule reads closes, which wicks rarely touch; until then, a wrong price is fixed by a user's override.
+9. **Open:** derived prices (a stablecoin's pair through its peg, cross rates), as a later pricer rule version.
+10. **Open:** which real price sources come first, and each pair's source preference list.
+11. **Open:** the ledger event announcing a tenant's reporting currencies, for the pricer (§7.1).
+12. **Open:** market value for reporters (`cost-basis-model.md` §16): read from the oracle's series directly, or from observations with no event.
